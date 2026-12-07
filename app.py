@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import copy
+import gc
 import json
 import math
 import os
@@ -24,6 +25,7 @@ try:
         AudioFileClip,
         CompositeAudioClip,
         VideoFileClip,
+        concatenate_audioclips,
         concatenate_videoclips,
     )
     from moviepy.video.VideoClip import VideoClip as DynamicVideoClip
@@ -34,6 +36,7 @@ except ModuleNotFoundError:
         AudioFileClip,
         CompositeAudioClip,
         VideoFileClip,
+        concatenate_audioclips,
         concatenate_videoclips,
     )
     from moviepy.video.VideoClip import VideoClip as DynamicVideoClip
@@ -41,7 +44,7 @@ except ModuleNotFoundError:
     MOVIEPY_V2 = True
 
 st.set_page_config(
-    page_title="AI Cinema & Reels Studio Pro (Full Edition)",
+    page_title="AI Cinema & Reels Studio Pro (Free Edition)",
     page_icon="🎬",
     layout="wide",
 )
@@ -99,7 +102,13 @@ ANIMATION_STYLES = {
 }
 
 VIDEO_FX_CHOICES = [
-    "None", "Zoom Punch", "Shake", "Flash White", "Glitch RGB", "Vintage Sepia", "Cinematic Vignette"
+    "None",
+    "Zoom Punch",
+    "Shake",
+    "Flash White",
+    "Glitch RGB",
+    "Vintage Sepia",
+    "Cinematic Vignette",
 ]
 MOTION_CHOICES = ["Auto Alternate", "Zoom In", "Zoom Out", "Pan Right", "Pan Left"]
 SUBTITLE_POSITIONS = ["Bottom", "Center", "Top"]
@@ -160,6 +169,8 @@ DEFAULT_SCENES = [
         "suggested_fx": "Cinematic Vignette",
         "suggested_sfx": "🔥 Lighter / Fire Flicker",
         "visual": "Close-up portrait of Don Julian sitting in a dark mahogany library lighting a cigar with a metallic lighter, warm flame illuminating his face, blurred bookshelves behind",
+        "trim_start": 0.0,
+        "trim_end": 0.0,  # 0.0 means full clip length
     },
     {
         "speaker": "Marco (Bodyguard)",
@@ -171,6 +182,8 @@ DEFAULT_SCENES = [
         "suggested_fx": "None",
         "suggested_sfx": "🚪 Heavy Door / Footsteps",
         "visual": "Medium shot of Marco in a black suit and white shirt rushing through large wooden doors into a dimly lit classic mansion study, urgent expression",
+        "trim_start": 0.0,
+        "trim_end": 0.0,
     },
     {
         "speaker": "Don Julian (Lead Male)",
@@ -182,6 +195,8 @@ DEFAULT_SCENES = [
         "suggested_fx": "Zoom Punch",
         "suggested_sfx": "None",
         "visual": "Medium close-up of Don Julian seated behind a heavy mahogany desk holding a cigar, stern expression, silver pistol resting on the desk in foreground",
+        "trim_start": 0.0,
+        "trim_end": 0.0,
     },
     {
         "speaker": "Marco (Bodyguard)",
@@ -193,6 +208,8 @@ DEFAULT_SCENES = [
         "suggested_fx": "None",
         "suggested_sfx": "None",
         "visual": "Close-up portrait of Marco in black suit and tie looking anxious and hesitant while reporting news in a moody warm-lit study",
+        "trim_start": 0.0,
+        "trim_end": 0.0,
     },
 ]
 
@@ -212,12 +229,12 @@ for key, default in [
     ("scenes", copy.deepcopy(DEFAULT_SCENES)),
     ("images", []),
     ("scene_videos", []),
-    ("uploaded_photo_paths", []),
+    ("gallery_images", []),
     ("audio_files", []),
     ("bgm_audio_path", ""),
     ("bgm_volume", 0.18),
     ("bgm_duck_enabled", True),
-    ("bgm_duck_volume", 0.06),
+    ("bgm_duck_volume", 0.05),
     ("voice_volume", 1.0),
     ("sfx_volume", 0.70),
     ("lock_character_enabled", True),
@@ -236,8 +253,6 @@ for key, default in [
     ("editor_saturation", 1.08),
     ("editor_blur", 0.0),
     ("editor_video_fx", "None"),
-    ("scene_audio_fx", {}),
-    ("scene_fx_overrides", {}),
     ("undo_stack", []),
     ("redo_stack", []),
     ("last_history_label", ""),
@@ -359,6 +374,42 @@ def loop_clip_safe(clip, target_duration):
         return apply_duration(clip.loop(duration=target_duration), target_duration)
     reps = int(math.ceil(target_duration / cur))
     return apply_duration(concatenate_videoclips([clip] * reps), target_duration)
+
+
+def build_ducked_bgm_clip(bgm_raw, total_dur, dialogue_intervals, base_vol, duck_vol):
+    """Lower BGM volume during spoken dialogue intervals and keep base_vol in quiet gaps."""
+    if not dialogue_intervals or abs(base_vol - duck_vol) < 1e-3:
+        return scale_audio_volume(loop_clip_safe(bgm_raw, total_dur), base_vol)
+
+    sorted_iv = sorted(
+        (max(0.0, float(s)), min(total_dur, float(e)))
+        for s, e in dialogue_intervals
+        if float(e) > float(s) + 0.05
+    )
+    merged = []
+    for s, e in sorted_iv:
+        if not merged or s > merged[-1][1] + 0.05:
+            merged.append([s, e])
+        else:
+            merged[-1][1] = max(merged[-1][1], e)
+
+    segments = []
+    cursor = 0.0
+    for s, e in merged:
+        if s > cursor + 0.02:
+            seg_normal = subclip_safe(bgm_raw, cursor % max(0.1, float(bgm_raw.duration or total_dur)), cursor % max(0.1, float(bgm_raw.duration or total_dur)) + (s - cursor))
+            segments.append(scale_audio_volume(loop_clip_safe(bgm_raw, s - cursor), base_vol))
+        segments.append(scale_audio_volume(loop_clip_safe(bgm_raw, e - s), duck_vol))
+        cursor = e
+
+    if total_dur > cursor + 0.02:
+        segments.append(scale_audio_volume(loop_clip_safe(bgm_raw, total_dur - cursor), base_vol))
+
+    if not segments:
+        return scale_audio_volume(loop_clip_safe(bgm_raw, total_dur), base_vol)
+    if len(segments) == 1:
+        return apply_duration(segments[0], total_dur)
+    return apply_duration(concatenate_audioclips(segments), total_dur)
 
 
 # --- IMAGE PROCESSING & COLOR GRADING ---
@@ -487,6 +538,7 @@ def generate_ai_keyframe(
         if not gemini_key or not gemini_key.strip():
             raise RuntimeError("Gemini API key missing")
         client = genai.Client(api_key=gemini_key.strip())
+        last_e = RuntimeError("Gemini image generation failed")
         for model_id in ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"]:
             try:
                 contents = [clean_p]
@@ -544,13 +596,18 @@ def generate_ai_keyframe(
         w_p = max(512, min(1024, (target_w // 8) * 8))
         h_p = max(512, min(1024, (target_h // 8) * 8))
         enc = urllib.parse.quote(clean_p[:350], safe="")
+        last_status = "unknown"
         for attempt in range(2):
             url = f"https://image.pollinations.ai/prompt/{enc}?width={w_p}&height={h_p}&seed={seed + attempt}&model=flux&nologo=true"
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=50)
-            if r.ok and "image/" in r.headers.get("Content-Type", ""):
-                return ensure_exact_size(Image.open(BytesIO(r.content)), target_w, target_h), "Pollinations FLUX"
+            try:
+                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=50)
+                last_status = str(r.status_code)
+                if r.ok and "image/" in r.headers.get("Content-Type", ""):
+                    return ensure_exact_size(Image.open(BytesIO(r.content)), target_w, target_h), "Pollinations FLUX"
+            except Exception as exc:
+                last_status = str(exc)
             time.sleep(1.5)
-        raise RuntimeError(f"Pollinations HTTP {r.status_code}")
+        raise RuntimeError(f"Pollinations failed ({last_status})")
 
     order = [
         ("Gemini", run_gemini),
@@ -595,7 +652,6 @@ def generate_true_ai_video_clip(
     errors = []
     full_motion_prompt = f"{prompt_text}. Character action & camera movement: {action_motion}. Smooth 24fps cinema film."[:1000]
 
-    # 1. Google Veo 2.0 (via Gemini API Key)
     if gemini_key and gemini_key.strip() and ("Veo" in video_engine or "Auto" in video_engine):
         try:
             client = genai.Client(api_key=gemini_key.strip())
@@ -619,7 +675,6 @@ def generate_true_ai_video_clip(
         except Exception as exc:
             errors.append(f"Google Veo: {exc}")
 
-    # 2. Hugging Face Serverless Video (Wan 2.1 / LTX-Video)
     if hf_token and hf_token.strip() and ("Hugging Face" in video_engine or "Auto" in video_engine):
         client = InferenceClient(token=hf_token.strip())
         if keyframe_path and os.path.exists(keyframe_path) and hasattr(client, "image_to_video"):
@@ -635,7 +690,6 @@ def generate_true_ai_video_clip(
                 except Exception as exc:
                     errors.append(f"HF I2V {i2v_model}: {exc}")
 
-    # 3. fal.ai Fast Image-to-Video (Wan / Kling)
     if fal_key and fal_key.strip() and ("fal.ai" in video_engine or "Auto" in video_engine):
         try:
             headers = {"Authorization": f"Key {fal_key.strip()}", "Content-Type": "application/json"}
@@ -791,7 +845,6 @@ def render_cinema_captions_and_hook(
     img_rgba = frame_pil.convert("RGBA")
     draw = ImageDraw.Draw(img_rgba)
 
-    # Optional Top Hook Banner
     if hook_enabled and hook_text.strip():
         hi_set = {w.strip().lower() for w in (hook_highlights or "").split(",") if w.strip()}
         h_font = _cached_font(max(22, int(target_w * 0.042)), lang="English")
@@ -810,7 +863,6 @@ def render_cinema_captions_and_hook(
                 x_cur += ww + sp_w
             y_cur += int(target_w * 0.052)
 
-    # Clean Cinema Subtitle (Matches video_1.mp4 crisp white subtitle style)
     if subtitle_text and subtitle_text.strip() and lang != "None":
         font_size = max(20, int(round(min(target_w, target_h) * 0.033 * float(scale))))
         font = _cached_font(font_size, lang=lang)
@@ -830,7 +882,6 @@ def render_cinema_captions_and_hook(
             for line in lines:
                 bbox = draw.textbbox((0, 0), line, font=font)
                 tx = max(20, (target_w - (bbox[2] - bbox[0])) // 2)
-                # Crisp dark outline for cinema readability
                 for ox, oy in [(-2, -2), (2, -2), (-2, 2), (2, 2), (0, 2)]:
                     draw.text((tx + ox, cur_y + oy), line, font=font, fill=(0, 0, 0, 235))
                 draw.text((tx, cur_y), line, font=font, fill=(255, 255, 255, 255))
@@ -839,42 +890,74 @@ def render_cinema_captions_and_hook(
     return img_rgba.convert("RGB")
 
 
-# --- AI MULTI-CHARACTER SCRIPT DIRECTOR ---
-def generate_ai_script(gemini_key, story_cmd, num_scenes, cast_list, style_name):
+# --- AI MULTI-CHARACTER SCRIPT DIRECTOR & SOCIAL/GALLERY REWRITER ---
+def generate_ai_script(
+    gemini_key,
+    story_cmd,
+    num_scenes,
+    cast_list,
+    style_name,
+    source_inspiration="",
+    gallery_pil_images=None,
+    rewrite_original=False,
+):
     if not gemini_key or not gemini_key.strip():
-        return None, "Add your Gemini API key in the sidebar to generate custom scripts."
+        return None, "Add your Gemini API key in the sidebar to generate or rewrite scripts."
     client = genai.Client(api_key=gemini_key.strip())
     cast_summary = "\n".join(f"- {c['name']}: {c['appearance']}" for c in cast_list)
     cast_names = [c["name"] for c in cast_list]
 
+    rewrite_instruction = (
+        "IMPORTANT: The user pasted story text/captions from social media or gallery items. "
+        "Rewrite it into a fresh, engaging, original dramatic script with distinct phrasing so it is safe to post and monetize, "
+        "while preserving the core plot, hook, and emotional beats."
+        if rewrite_original
+        else "Create an engaging original dramatic script."
+    )
+
     prompt = f"""
+{rewrite_instruction}
 Create a {num_scenes}-scene dramatic vertical series / animated reel script with dialogue between characters.
 Visual Style: {style_name}
 Available Cast Members:
 {cast_summary}
 
-User Story Concept: {story_cmd}
+User Story / Direction: {story_cmd}
+Copied Social Media / Notes Inspiration:
+{source_inspiration or "None provided"}
 
 Return ONLY a valid JSON array of {num_scenes} objects (no markdown fences) with keys:
 - "speaker": exact name from {cast_names} who is speaking in this scene
-- "narration": crisp spoken dialogue line in English (1-2 short sentences)
+- "narration": crisp spoken dialogue line in English (1-2 short sentences, strong hook in scene 1)
 - "kannada_narration": natural Kannada translation of the dialogue
 - "emotion": dramatic emotion label (e.g., "Cold & Commanding", "Urgent & Nervous")
 - "motion": one of ["Zoom In", "Zoom Out", "Pan Right", "Pan Left"]
 - "action_motion": physical character acting, facial expression, lip movement, and camera shot for AI video generation
 - "suggested_fx": one of ["None", "Zoom Punch", "Shake", "Flash White", "Cinematic Vignette"]
+- "suggested_sfx": one of {list(PRESET_AUDIO_EFFECTS.keys())}
 - "visual": detailed visual prompt describing the exact character(s) on screen, camera framing (close-up / medium shot), lighting, and set background
 """
+
+    contents = []
+    for g_img in (gallery_pil_images or [])[:3]:
+        contents.append(g_img.convert("RGB"))
+    contents.append(prompt)
+
     last_err = "Unknown error"
     for model_name in ["gemini-2.5-flash", "gemini-2.0-flash"]:
         try:
-            resp = client.models.generate_content(model=model_name, contents=prompt)
+            resp = client.models.generate_content(model=model_name, contents=contents)
             raw = (resp.text or "").strip()
             if raw.startswith("```"):
                 raw = "\n".join(ln for ln in raw.splitlines() if not ln.strip().startswith("```")).strip()
             data = json.loads(raw)
             if isinstance(data, list) and data:
-                return data[:num_scenes], None
+                cleaned_scenes = []
+                for item in data[:num_scenes]:
+                    item.setdefault("trim_start", 0.0)
+                    item.setdefault("trim_end", 0.0)
+                    cleaned_scenes.append(item)
+                return cleaned_scenes, None
         except Exception as exc:
             last_err = str(exc)
     return None, last_err
@@ -886,9 +969,9 @@ st.markdown(
     <div class="studio-header">
         <div style="display:flex;align-items:center;gap:10px;">
             <span class="studio-pill">AI CINEMA & REELS STUDIO PRO</span>
-            <span style="font-weight:700;font-size:17px;">Multi-Character Vertical Drama, 3D/2D Animation & Reels Studio</span>
+            <span style="font-weight:700;font-size:17px;">Free Story Creator, Gallery & Social Rewriter, Editor & Renderer</span>
         </div>
-        <div class="studio-sub">Multi-Character Cast Lock • Per-Character Voices • Veo / Wan 2.1 / Gemini / FLUX • Color Grading, SFX & BGM Ducking</div>
+        <div class="studio-sub">Cast Lock • Social/Gallery Story Rewriter • Clip Trimming • Per-Character Voices • True BGM Ducking</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -907,7 +990,7 @@ with u_col3:
     if st.session_state.last_history_label:
         st.caption(f"Last action: **{st.session_state.last_history_label}**")
 
-# --- SIDEBAR: FORMAT, ENGINES & VISUAL EDITOR ---
+# --- SIDEBAR: FORMAT, FREE KEYS & VISUAL EDITOR ---
 with st.sidebar:
     st.header("🎬 Format & Visual Style")
     st.session_state.format_preset = st.selectbox(
@@ -924,14 +1007,21 @@ with st.sidebar:
         index=list(ANIMATION_STYLES.keys()).index(st.session_state.animation_style_name),
     )
 
-    with st.expander("🔑 AI Video & Image API Keys", expanded=True):
+    st.session_state.bg_fit_mode = st.selectbox(
+        "Aspect Ratio Fit Mode",
+        ["Crop Fill", "Blur Canvas"],
+        index=["Crop Fill", "Blur Canvas"].index(st.session_state.bg_fit_mode),
+    )
+
+    with st.expander("🔑 Free-Tier AI Keys (Optional)", expanded=True):
+        st.caption("No paid card needed. Gemini & Hugging Face free tiers + Pollinations work at $0.")
         gemini_key = st.text_input(
-            "Gemini API Key (Script + Imagen + Veo 2)",
+            "Gemini API Key (Story Rewriter + Image + Veo)",
             value=_get_secret("GEMINI_API_KEY"),
             type="password",
         )
         hf_token = st.text_input(
-            "Hugging Face Token (FLUX + Wan 2.1 Video)",
+            "Hugging Face Token (FLUX + Wan 2.1)",
             value=_get_secret("HF_TOKEN"),
             type="password",
         )
@@ -946,7 +1036,7 @@ with st.sidebar:
             type="password",
         )
         fal_key = st.text_input(
-            "fal.ai API Key (Optional Fast Wan/Kling I2V)",
+            "fal.ai API Key (Optional)",
             value=_get_secret("FAL_KEY"),
             type="password",
         )
@@ -964,8 +1054,8 @@ with st.sidebar:
 # --- ALL 5 STUDIO TABS ---
 tab_cast, tab_script, tab_video, tab_audio, tab_export = st.tabs([
     "1️⃣ Character Cast & Photos",
-    "2️⃣ Story & Dialogue Script",
-    "3️⃣ AI Video & Media Studio",
+    "2️⃣ Story & Social/Gallery Rewriter",
+    "3️⃣ Video & Gallery Editor",
     "4️⃣ Multi-Voice, SFX & BGM",
     "5️⃣ Render Final Movie",
 ])
@@ -1015,14 +1105,44 @@ with tab_cast:
                 if member.get("ref_photo") and os.path.exists(member["ref_photo"]):
                     st.image(member["ref_photo"], caption="Active Reference", width=150)
 
-# === TAB 2: STORY & DIALOGUE SCRIPT ===
+# === TAB 2: STORY & SOCIAL/GALLERY REWRITER ===
 with tab_script:
-    st.markdown("### 2. Write or Generate Multi-Character Scene Dialogue")
+    st.markdown("### 2. Create Original Stories or Rewrite Copied Social Media / Gallery Stories")
     story_concept = st.text_area(
-        "Series / Drama Storyline:",
+        "Your Story Idea or Direction:",
         value="A powerful Mafia Don in his study gets an urgent report from his loyal bodyguard that his rebellious younger brother skipped school and went to a high-stakes casino.",
-        height=85,
+        height=75,
     )
+
+    with st.expander("📋 Copy from Social Media or Upload Gallery Photos for Story Inspiration", expanded=True):
+        copied_social_text = st.text_area(
+            "Paste Story / Script / Caption Copied from Instagram, YouTube Shorts, Facebook, or Notes:",
+            placeholder="Paste any viral story script, reel caption, or plot summary here...",
+            height=95,
+        )
+        rewrite_mode = st.checkbox(
+            "Rewrite Copied Story into Original Monetizable Script (Recommended for Reels/Shorts)",
+            value=True,
+        )
+        gallery_story_files = st.file_uploader(
+            "Upload Gallery Photos to Inspire Story Scenes:",
+            type=["png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
+            key="gallery_story_uploader",
+        )
+        gallery_pil_list = []
+        if gallery_story_files:
+            os.makedirs("uploaded_studio_media", exist_ok=True)
+            saved_g_paths = []
+            for g_i, gf in enumerate(gallery_story_files):
+                gp = os.path.join("uploaded_studio_media", f"gallery_{int(time.time())}_{g_i}.png")
+                pil_g = Image.open(gf).convert("RGB")
+                pil_g.save(gp)
+                saved_g_paths.append(gp)
+                gallery_pil_list.append(pil_g)
+            st.session_state.gallery_images = saved_g_paths
+            st.image([p for p in saved_g_paths[:4]], caption=[f"Gallery #{k+1}" for k in range(min(4, len(saved_g_paths)))], width=130)
+
     sc_col1, sc_col2 = st.columns([2, 1])
     with sc_col1:
         num_scenes = st.slider("Number of Scenes", 2, 10, len(st.session_state.scenes))
@@ -1039,24 +1159,29 @@ with tab_script:
                 "suggested_fx": "None",
                 "suggested_sfx": "None",
                 "visual": "Dramatic cinema portrait in luxury study",
+                "trim_start": 0.0,
+                "trim_end": 0.0,
             })
             st.rerun()
 
-    if st.button("✨ Generate Multi-Character Dialogue Script (Gemini)", type="primary", use_container_width=True):
-        record_undo_step("Generate AI Script")
-        with st.spinner("Writing dramatic dialogue, camera cuts, and action prompts..."):
+    if st.button("✨ Generate / Rewrite Multi-Character Script (Gemini)", type="primary", use_container_width=True):
+        record_undo_step("Generate/Rewrite Script")
+        with st.spinner("Crafting fresh scenes, hooks, and dialogue..."):
             scenes_out, err = generate_ai_script(
-                gemini_key,
-                story_concept,
-                num_scenes,
-                st.session_state.cast,
-                st.session_state.animation_style_name,
+                gemini_key=gemini_key,
+                story_cmd=story_concept,
+                num_scenes=num_scenes,
+                cast_list=st.session_state.cast,
+                style_name=st.session_state.animation_style_name,
+                source_inspiration=copied_social_text,
+                gallery_pil_images=gallery_pil_list,
+                rewrite_original=rewrite_mode,
             )
             if scenes_out:
                 st.session_state.scenes = scenes_out
                 st.session_state.gen_batch_id += 1
                 force_sync_scene_widget_states(scenes_out)
-                st.success(f"Generated {len(scenes_out)} dramatic scenes!")
+                st.success(f"Generated {len(scenes_out)} scenes!")
                 st.rerun()
             else:
                 st.warning(f"Could not call Gemini ({err}). Edit the pre-loaded scenes below directly!")
@@ -1109,9 +1234,9 @@ with tab_script:
                         key=_scene_widget_key("sfx", i),
                     )
 
-# === TAB 3: AI VIDEO & MEDIA STUDIO ===
+# === TAB 3: VIDEO & GALLERY EDITOR ===
 with tab_video:
-    st.markdown("### 3. Generate Character Keyframes & AI Animated Video Clips")
+    st.markdown("### 3. Gallery Clips, AI Scene Generator & Clip Trimmer")
 
     imp_c1, imp_c2 = st.columns(2)
     with imp_c1:
@@ -1120,6 +1245,7 @@ with tab_video:
             placeholder="https://www.youtube.com/watch?v=... or https://.../scene.mp4",
         )
         if st.button("🌐 Download & Append Video Clip", use_container_width=True) and yt_or_mp4.strip():
+            record_undo_step("Import Video Clip")
             with st.spinner("Downloading clip..."):
                 try:
                     vp = download_media_or_youtube(yt_or_mp4, media_kind="video", prefix="yt_clip")
@@ -1128,17 +1254,46 @@ with tab_video:
                 except Exception as exc:
                     st.error(f"Import failed: {exc}")
     with imp_c2:
-        up_vids = st.file_uploader("Or Upload Existing MP4 Clips (from Veo / Kling / Runway)", type=["mp4", "mov"], accept_multiple_files=True)
-        if st.button("📥 Use Uploaded MP4 Clips", use_container_width=True) and up_vids:
+        up_vids = st.file_uploader(
+            "Upload Gallery Videos (MP4 / MOV) or Gallery Photos to Animate:",
+            type=["mp4", "mov", "png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
+            key="tab3_gallery_media",
+        )
+        if st.button("📥 Add Gallery Media to Studio", use_container_width=True) and up_vids:
+            record_undo_step("Add Gallery Media")
             os.makedirs("uploaded_studio_media", exist_ok=True)
-            paths = []
-            for idx_v, vf in enumerate(up_vids):
-                vp = os.path.join("uploaded_studio_media", f"up_vid_{int(time.time())}_{idx_v}.mp4")
-                with open(vp, "wb") as f:
-                    f.write(vf.getbuffer())
-                paths.append(vp)
-            st.session_state.scene_videos = paths
-            st.success(f"Loaded {len(paths)} video clip(s)!")
+            os.makedirs("generated_videos", exist_ok=True)
+            added_count = 0
+            for idx_u, uf in enumerate(up_vids):
+                ext = os.path.splitext(uf.name)[1].lower()
+                if ext in (".mp4", ".mov"):
+                    vp = os.path.join("uploaded_studio_media", f"gal_vid_{int(time.time())}_{idx_u}.mp4")
+                    with open(vp, "wb") as f:
+                        f.write(uf.getbuffer())
+                    st.session_state.scene_videos.append(vp)
+                    added_count += 1
+                else:
+                    ip = os.path.join("uploaded_studio_media", f"gal_img_{int(time.time())}_{idx_u}.png")
+                    vp = os.path.join("generated_videos", f"gal_anim_{int(time.time())}_{idx_u}.mp4")
+                    Image.open(uf).convert("RGB").save(ip)
+                    build_25d_parallax_clip(
+                        img_path=ip,
+                        out_path=vp,
+                        target_w=width,
+                        target_h=height,
+                        duration=4.0,
+                        motion_mode="Auto Alternate",
+                        scene_idx=idx_u,
+                        brightness=st.session_state.editor_brightness,
+                        contrast=st.session_state.editor_contrast,
+                        saturation=st.session_state.editor_saturation,
+                        video_fx=st.session_state.editor_video_fx,
+                        bg_mode=st.session_state.bg_fit_mode,
+                    )
+                    st.session_state.scene_videos.append(vp)
+                    added_count += 1
+            st.success(f"Added {added_count} gallery item(s) to timeline!")
 
     st.divider()
     eng_c1, eng_c2, eng_c3 = st.columns(3)
@@ -1256,14 +1411,46 @@ with tab_video:
             status.success(f"Generated {len(new_videos)} scene clips!")
 
     if st.session_state.scene_videos:
-        st.markdown("#### Generated Scene Previews")
-        cols = st.columns(min(4, len(st.session_state.scene_videos)))
-        for idx, vp in enumerate(st.session_state.scene_videos):
-            if os.path.exists(vp):
-                with cols[idx % len(cols)]:
-                    sp_lbl = st.session_state.scenes[idx].get("speaker", f"Scene {idx + 1}") if idx < len(st.session_state.scenes) else f"Scene {idx + 1}"
-                    st.caption(f"Scene {idx + 1}: {sp_lbl}")
+        st.markdown("#### Clip Timeline Editor (Preview, Trim & Reorder)")
+        for idx, vp in enumerate(list(st.session_state.scene_videos)):
+            if not os.path.exists(vp):
+                continue
+            with st.expander(f"🎞️ Clip {idx + 1} — `{os.path.basename(vp)}`", expanded=(idx < 2)):
+                t_col1, t_col2 = st.columns([1.2, 1.8])
+                with t_col1:
                     st.video(vp)
+                with t_col2:
+                    sc_ref = st.session_state.scenes[idx] if idx < len(st.session_state.scenes) else None
+                    cur_start = float(sc_ref.get("trim_start", 0.0)) if sc_ref else 0.0
+                    cur_end = float(sc_ref.get("trim_end", 0.0)) if sc_ref else 0.0
+                    t_s = st.number_input("Trim Start (sec)", min_value=0.0, max_value=60.0, value=cur_start, step=0.5, key=f"ts_{idx}")
+                    t_e = st.number_input("Trim End (sec, 0 = Full)", min_value=0.0, max_value=60.0, value=cur_end, step=0.5, key=f"te_{idx}")
+                    if sc_ref is not None:
+                        sc_ref["trim_start"] = t_s
+                        sc_ref["trim_end"] = t_e
+
+                    b1, b2, b3 = st.columns(3)
+                    with b1:
+                        if st.button("⬆️ Move Up", key=f"up_{idx}", disabled=(idx == 0), use_container_width=True):
+                            record_undo_step("Move Clip Up")
+                            st.session_state.scene_videos[idx - 1], st.session_state.scene_videos[idx] = (
+                                st.session_state.scene_videos[idx],
+                                st.session_state.scene_videos[idx - 1],
+                            )
+                            st.rerun()
+                    with b2:
+                        if st.button("⬇️ Move Down", key=f"dn_{idx}", disabled=(idx == len(st.session_state.scene_videos) - 1), use_container_width=True):
+                            record_undo_step("Move Clip Down")
+                            st.session_state.scene_videos[idx + 1], st.session_state.scene_videos[idx] = (
+                                st.session_state.scene_videos[idx],
+                                st.session_state.scene_videos[idx + 1],
+                            )
+                            st.rerun()
+                    with b3:
+                        if st.button("🗑️ Remove", key=f"del_{idx}", use_container_width=True):
+                            record_undo_step("Remove Clip")
+                            st.session_state.scene_videos.pop(idx)
+                            st.rerun()
 
 # === TAB 4: MULTI-VOICE, SFX & BGM ===
 with tab_audio:
@@ -1312,8 +1499,9 @@ with tab_audio:
             st.session_state.bgm_audio_path = bp
             st.success("Background music loaded!")
     with bgm_c2:
-        st.session_state.bgm_volume = st.slider("BGM Volume", 0.0, 0.5, st.session_state.bgm_volume, 0.02)
+        st.session_state.bgm_volume = st.slider("BGM Base Volume", 0.0, 0.5, st.session_state.bgm_volume, 0.02)
         st.session_state.bgm_duck_enabled = st.checkbox("Auto-Lower BGM During Dialogue (Audio Ducking)", value=st.session_state.bgm_duck_enabled)
+        st.session_state.bgm_duck_volume = st.slider("Ducked BGM Volume (During Speech)", 0.0, 0.25, st.session_state.bgm_duck_volume, 0.01)
         st.session_state.sfx_volume = st.slider("Scene SFX Volume", 0.0, 1.0, st.session_state.sfx_volume, 0.05)
 
 # === TAB 5: RENDER FINAL MOVIE ===
@@ -1326,107 +1514,137 @@ with tab_export:
         else:
             os.makedirs("final_exports", exist_ok=True)
             final_mp4 = os.path.join("final_exports", f"AI_Cinema_Series_{int(time.time())}.mp4")
-            assembled_clips, handles = [], []
+            assembled_clips, handles, dialogue_intervals = [], [], []
+            running_time = 0.0
 
-            with st.spinner("Compositing characters, dialogue voices, SFX, subtitles, and BGM..."):
-                for idx, vp in enumerate(vids):
-                    vc = VideoFileClip(vp)
-                    handles.append(vc)
+            try:
+                with st.spinner("Compositing characters, dialogue voices, SFX, subtitles, and ducked BGM..."):
+                    for idx, vp in enumerate(vids):
+                        vc_raw = VideoFileClip(vp)
+                        handles.append(vc_raw)
+                        sc_obj = st.session_state.scenes[idx] if idx < len(st.session_state.scenes) else {}
 
-                    sc_obj = st.session_state.scenes[idx] if idx < len(st.session_state.scenes) else {}
-                    aud_tracks = []
+                        t_start = float(sc_obj.get("trim_start", 0.0) or 0.0)
+                        t_end = float(sc_obj.get("trim_end", 0.0) or 0.0)
+                        raw_dur = float(vc_raw.duration or 4.0)
+                        if t_end > t_start + 0.2:
+                            vc = subclip_safe(vc_raw, t_start, min(raw_dur, t_end))
+                            handles.append(vc)
+                        elif t_start > 0.0 and t_start < raw_dur - 0.3:
+                            vc = subclip_safe(vc_raw, t_start, raw_dur)
+                            handles.append(vc)
+                        else:
+                            vc = vc_raw
 
-                    # Dialogue voiceover
-                    if idx < len(st.session_state.audio_files) and os.path.exists(st.session_state.audio_files[idx]):
-                        vo = AudioFileClip(st.session_state.audio_files[idx])
-                        handles.append(vo)
-                        aud_tracks.append(scale_audio_volume(vo, st.session_state.voice_volume))
-                        target_dur = max(float(vc.duration or 3.0), float(vo.duration or 3.0) + 0.35)
-                    else:
-                        target_dur = float(vc.duration or 4.0)
+                        aud_tracks = []
+                        vo_dur = 0.0
+                        if idx < len(st.session_state.audio_files) and os.path.exists(st.session_state.audio_files[idx]):
+                            vo = AudioFileClip(st.session_state.audio_files[idx])
+                            handles.append(vo)
+                            vo_dur = float(vo.duration or 0.0)
+                            aud_tracks.append(scale_audio_volume(vo, st.session_state.voice_volume))
+                            target_dur = max(float(vc.duration or 3.0), vo_dur + 0.35)
+                        else:
+                            target_dur = float(vc.duration or 4.0)
 
-                    # Optional Scene SFX
-                    sfx_name = sc_obj.get("suggested_sfx", "None")
-                    sfx_url = PRESET_AUDIO_EFFECTS.get(sfx_name, "")
-                    if sfx_url:
-                        try:
-                            sfx_p = download_media_or_youtube(sfx_url, media_kind="audio", prefix=f"sfx_{idx}")
-                            sfx_c = AudioFileClip(sfx_p)
-                            handles.append(sfx_c)
-                            sfx_trim = subclip_safe(sfx_c, 0.0, min(target_dur, float(sfx_c.duration or 2.0)))
-                            aud_tracks.append(scale_audio_volume(sfx_trim, st.session_state.sfx_volume))
-                        except Exception:
-                            pass
+                        if vo_dur > 0.1:
+                            dialogue_intervals.append((running_time, running_time + min(target_dur, vo_dur)))
 
-                    vc_fit = loop_clip_safe(vc, target_dur)
+                        sfx_name = sc_obj.get("suggested_sfx", "None")
+                        sfx_url = PRESET_AUDIO_EFFECTS.get(sfx_name, "")
+                        if sfx_url:
+                            try:
+                                sfx_p = download_media_or_youtube(sfx_url, media_kind="audio", prefix=f"sfx_{idx}")
+                                sfx_c = AudioFileClip(sfx_p)
+                                handles.append(sfx_c)
+                                sfx_trim = subclip_safe(sfx_c, 0.0, min(target_dur, float(sfx_c.duration or 2.0)))
+                                aud_tracks.append(scale_audio_volume(sfx_trim, st.session_state.sfx_volume))
+                            except Exception:
+                                pass
 
-                    sub_txt = (
-                        sc_obj.get("kannada_narration", "")
-                        if st.session_state.subtitle_lang == "Kannada"
-                        else sc_obj.get("narration", "")
-                    )
+                        vc_fit = loop_clip_safe(vc, target_dur)
 
-                    def frame_pipeline(gf, t, s_txt=sub_txt):
-                        pil = ensure_exact_size(Image.fromarray(gf(t)), width, height, st.session_state.bg_fit_mode)
-                        pil = render_cinema_captions_and_hook(
-                            frame_pil=pil,
-                            subtitle_text=s_txt,
-                            target_w=width,
-                            target_h=height,
-                            lang=st.session_state.subtitle_lang,
-                            position=st.session_state.subtitle_position,
-                            scale=st.session_state.subtitle_scale,
-                            hook_enabled=st.session_state.top_hook_enabled,
-                            hook_text=st.session_state.top_hook_text,
-                            hook_highlights=st.session_state.top_hook_highlights,
+                        sub_txt = (
+                            sc_obj.get("kannada_narration", "")
+                            if st.session_state.subtitle_lang == "Kannada"
+                            else sc_obj.get("narration", "")
                         )
-                        return np.asarray(pil, dtype=np.uint8)
 
-                    styled_vc = vc_fit.transform(frame_pipeline) if hasattr(vc_fit, "transform") else vc_fit.fl(frame_pipeline)
-                    if aud_tracks:
-                        styled_vc = apply_audio(styled_vc, CompositeAudioClip(aud_tracks))
-                    assembled_clips.append(styled_vc)
+                        def frame_pipeline(gf, t, s_txt=sub_txt):
+                            pil = ensure_exact_size(Image.fromarray(gf(t)), width, height, st.session_state.bg_fit_mode)
+                            pil = apply_pil_effects(
+                                pil,
+                                brightness=st.session_state.editor_brightness,
+                                contrast=st.session_state.editor_contrast,
+                                saturation=st.session_state.editor_saturation,
+                                video_fx=st.session_state.editor_video_fx,
+                            )
+                            pil = render_cinema_captions_and_hook(
+                                frame_pil=pil,
+                                subtitle_text=s_txt,
+                                target_w=width,
+                                target_h=height,
+                                lang=st.session_state.subtitle_lang,
+                                position=st.session_state.subtitle_position,
+                                scale=st.session_state.subtitle_scale,
+                                hook_enabled=st.session_state.top_hook_enabled,
+                                hook_text=st.session_state.top_hook_text,
+                                hook_highlights=st.session_state.top_hook_highlights,
+                            )
+                            return np.asarray(pil, dtype=np.uint8)
 
-                final_video = concatenate_videoclips(assembled_clips, method="compose")
+                        styled_vc = vc_fit.transform(frame_pipeline) if hasattr(vc_fit, "transform") else vc_fit.fl(frame_pipeline)
+                        if aud_tracks:
+                            styled_vc = apply_audio(styled_vc, CompositeAudioClip(aud_tracks))
+                        assembled_clips.append(styled_vc)
+                        running_time += target_dur
 
-                # Mix BGM with optional ducking
-                if st.session_state.bgm_audio_path and os.path.exists(st.session_state.bgm_audio_path):
-                    bgm_raw = AudioFileClip(st.session_state.bgm_audio_path)
-                    handles.append(bgm_raw)
-                    tot_d = float(final_video.duration or 4.0)
-                    bgm_loop = loop_clip_safe(bgm_raw, tot_d)
-                    effective_bgm_vol = (
-                        st.session_state.bgm_duck_volume
-                        if (st.session_state.bgm_duck_enabled and final_video.audio is not None)
-                        else st.session_state.bgm_volume
+                    final_video = concatenate_videoclips(assembled_clips, method="compose")
+                    handles.append(final_video)
+
+                    if st.session_state.bgm_audio_path and os.path.exists(st.session_state.bgm_audio_path):
+                        bgm_raw = AudioFileClip(st.session_state.bgm_audio_path)
+                        handles.append(bgm_raw)
+                        tot_d = float(final_video.duration or 4.0)
+                        if st.session_state.bgm_duck_enabled and dialogue_intervals:
+                            bgm_mixed = build_ducked_bgm_clip(
+                                bgm_raw=bgm_raw,
+                                total_dur=tot_d,
+                                dialogue_intervals=dialogue_intervals,
+                                base_vol=st.session_state.bgm_volume,
+                                duck_vol=st.session_state.bgm_duck_volume,
+                            )
+                        else:
+                            bgm_mixed = scale_audio_volume(loop_clip_safe(bgm_raw, tot_d), st.session_state.bgm_volume)
+
+                        if final_video.audio is not None:
+                            final_video = apply_audio(final_video, CompositeAudioClip([final_video.audio, bgm_mixed]))
+                        else:
+                            final_video = apply_audio(final_video, bgm_mixed)
+
+                    final_video.write_videofile(
+                        final_mp4,
+                        fps=ANIMATION_FPS,
+                        codec="libx264",
+                        audio_codec="aac",
+                        ffmpeg_params=["-crf", "19", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
+                        logger=None,
                     )
-                    bgm_scaled = scale_audio_volume(bgm_loop, effective_bgm_vol)
-                    if final_video.audio is not None:
-                        final_video = apply_audio(final_video, CompositeAudioClip([final_video.audio, bgm_scaled]))
-                    else:
-                        final_video = apply_audio(final_video, bgm_scaled)
 
-                final_video.write_videofile(
-                    final_mp4,
-                    fps=ANIMATION_FPS,
-                    codec="libx264",
-                    audio_codec="aac",
-                    ffmpeg_params=["-crf", "19", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
-                    logger=None,
-                )
+                st.success("Final Cinema Drama / Reel rendered!")
+                st.video(final_mp4)
+                with open(final_mp4, "rb") as f:
+                    st.download_button(
+                        "⬇️ Download Final Movie MP4",
+                        data=f.read(),
+                        file_name=os.path.basename(final_mp4),
+                        mime="video/mp4",
+                        use_container_width=True,
+                    )
+            finally:
                 for h in handles:
                     try:
                         h.close()
                     except Exception:
                         pass
-
-            st.success("Final Cinema Drama / Reel rendered!")
-            st.video(final_mp4)
-            with open(final_mp4, "rb") as f:
-                st.download_button(
-                    "⬇️ Download Final Movie MP4",
-                    data=f.read(),
-                    file_name=os.path.basename(final_mp4),
-                    mime="video/mp4",
-                    use_container_width=True,
-                )
+                gc.collect()
