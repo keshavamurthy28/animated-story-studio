@@ -111,6 +111,7 @@ VIDEO_FX_CHOICES = [
     "Cinematic Vignette",
 ]
 MOTION_CHOICES = ["Auto Alternate", "Zoom In", "Zoom Out", "Pan Right", "Pan Left"]
+MOTION_INTENSITY_CHOICES = ["Strong & Smooth (Recommended)", "Dramatic Sweeping", "Subtle"]
 SUBTITLE_POSITIONS = ["Bottom", "Center", "Top"]
 ANIMATION_FPS = 24
 MAX_HISTORY_STEPS = 5
@@ -241,6 +242,7 @@ for key, default in [
     ("lock_character_enabled", True),
     ("use_same_face_all_scenes", True),
     ("shared_face_cast_name", DEFAULT_CAST[0]["name"]),
+    ("motion_strength_mode", "Strong & Smooth (Recommended)"),
     ("animation_style_name", "Photorealistic AI Cinema Drama (Like Vertical Series)"),
     ("gen_batch_id", 0),
     ("format_preset", "9:16 Reels / Shorts / Vertical Drama"),
@@ -748,7 +750,7 @@ def generate_true_ai_video_clip(
     return None, None, errors
 
 
-# --- 2.5D DEPTH PARALLAX + CINEMA MOTION FALLBACK ---
+# --- SMOOTH & STRONG 2.5D DEPTH PARALLAX + CINEMA MOTION ENGINE ---
 def build_25d_parallax_clip(
     img_path,
     out_path,
@@ -763,61 +765,95 @@ def build_25d_parallax_clip(
     blur_radius=0.0,
     video_fx="None",
     bg_mode="Crop Fill",
+    motion_strength="Strong & Smooth (Recommended)",
 ):
     resampling = getattr(Image, "Resampling", Image).LANCZOS
+    bilinear = getattr(Image, "Resampling", Image).BILINEAR
     safe_dur = max(1.5, float(duration))
     modes = ["Zoom In", "Pan Right", "Zoom Out", "Pan Left"]
     active_mode = modes[scene_idx % len(modes)] if motion_mode == "Auto Alternate" else motion_mode
+
+    if "Subtle" in motion_strength:
+        zoom_span, pan_px, roll_deg, light_amp = 0.14, 24.0, 0.7, 0.05
+    elif "Dramatic Sweeping" in motion_strength:
+        zoom_span, pan_px, roll_deg, light_amp = 0.28, 56.0, 1.8, 0.11
+    else:
+        # Strong & Smooth (Recommended)
+        zoom_span, pan_px, roll_deg, light_amp = 0.22, 42.0, 1.25, 0.08
 
     with Image.open(img_path) as im:
         base_rgb = ensure_exact_size(im.convert("RGB"), target_w, target_h, bg_mode=bg_mode)
     base_rgb = apply_pil_effects(base_rgb, brightness, contrast, saturation, blur_radius, video_fx)
 
-    overscan = 1.16
-    cw, ch = int(target_w * overscan), int(target_h * overscan)
+    # Multi-layer depth separation: soft background layer + crisp foreground subject layer
+    overscan = 1.32
+    cw, ch = int(round(target_w * overscan)), int(round(target_h * overscan))
     fg_canvas = base_rgb.resize((cw, ch), resampling)
-    bg_canvas = fg_canvas.filter(ImageFilter.GaussianBlur(radius=5))
+    bg_canvas = fg_canvas.filter(ImageFilter.GaussianBlur(radius=9))
 
     mask = Image.new("L", (cw, ch), 0)
     mdraw = ImageDraw.Draw(mask)
-    mdraw.ellipse([int(cw * 0.14), int(ch * 0.12), int(cw * 0.86), int(ch * 0.88)], fill=255)
-    mask = mask.filter(ImageFilter.GaussianBlur(radius=int(min(cw, ch) * 0.12)))
+    mdraw.ellipse([int(cw * 0.16), int(ch * 0.12), int(cw * 0.84), int(ch * 0.86)], fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=int(min(cw, ch) * 0.14)))
     layered_canvas = Image.composite(fg_canvas, bg_canvas, mask)
+
+    # Subtle radial cinema lighting overlay for dynamic depth feel
+    yy, xx = np.mgrid[0:target_h, 0:target_w].astype(np.float32)
+    nx = (xx - target_w * 0.5) / max(1.0, target_w * 0.5)
+    ny = (yy - target_h * 0.42) / max(1.0, target_h * 0.45)
+    radial = np.clip(1.0 - 0.35 * np.sqrt(nx * nx + ny * ny), 0.55, 1.0)[..., None]
 
     def make_frame(t):
         u = max(0.0, min(1.0, float(t) / safe_dur))
-        ease = u * u * (3.0 - 2.0 * u)
+        # Quintic smoothstep for fluid acceleration and deceleration without jerks
+        smooth_u = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+        wave_u = 0.5 - 0.5 * math.cos(u * math.pi * 2.0)
 
         if video_fx == "Zoom Punch":
-            scale = 1.0 + 0.12 * math.sin(u * math.pi)
+            scale = 1.06 + (zoom_span * 0.75) * math.sin(u * math.pi)
         elif active_mode == "Zoom In":
-            scale = 1.0 + 0.13 * ease
+            scale = 1.04 + zoom_span * smooth_u
         elif active_mode == "Zoom Out":
-            scale = 1.14 - 0.13 * ease
+            scale = (1.06 + zoom_span) - zoom_span * smooth_u
         else:
-            scale = 1.09
+            scale = 1.12 + (zoom_span * 0.35) * wave_u
 
         win_w = max(2, int(round(target_w / scale)))
         win_h = max(2, int(round(target_h / scale)))
 
+        drift_x = math.sin(u * math.pi * 2.0) * (pan_px * 0.45)
+        drift_y = math.cos(u * math.pi * 2.0) * (pan_px * 0.32)
+
         if active_mode == "Pan Right":
-            x0 = int(round((cw - win_w) * ease))
-            y0 = (ch - win_h) // 2 + int(round(math.sin(u * math.pi * 2) * 6))
+            x_prog = (smooth_u - 0.5) * 2.0 * pan_px + drift_x
+            y_prog = drift_y
         elif active_mode == "Pan Left":
-            x0 = int(round((cw - win_w) * (1.0 - ease)))
-            y0 = (ch - win_h) // 2 + int(round(math.cos(u * math.pi * 2) * 6))
+            x_prog = (0.5 - smooth_u) * 2.0 * pan_px + drift_x
+            y_prog = drift_y
         else:
-            x0 = (cw - win_w) // 2 + int(round(math.sin(u * math.pi * 2) * 8))
-            y0 = (ch - win_h) // 2 + int(round(math.cos(u * math.pi * 2) * 6))
+            x_prog = drift_x
+            y_prog = (smooth_u - 0.5) * 1.4 * pan_px + drift_y
 
         if video_fx == "Shake":
-            x0 += int(round(math.sin(t * 32.0) * 7))
-            y0 += int(round(math.cos(t * 36.0) * 5))
+            x_prog += math.sin(t * 28.0) * 6.0
+            y_prog += math.cos(t * 32.0) * 4.5
 
-        x0 = max(0, min(cw - win_w, x0))
-        y0 = max(0, min(ch - win_h, y0))
-        frame = layered_canvas.crop((x0, y0, x0 + win_w, y0 + win_h)).resize((target_w, target_h), resampling)
-        return np.asarray(frame, dtype=np.uint8)
+        center_x = (cw - win_w) * 0.5 + x_prog
+        center_y = (ch - win_h) * 0.5 + y_prog
+        x0 = max(0, min(cw - win_w, int(round(center_x))))
+        y0 = max(0, min(ch - win_h, int(round(center_y))))
+
+        crop_im = layered_canvas.crop((x0, y0, x0 + win_w, y0 + win_h)).resize((target_w, target_h), resampling)
+
+        # Subtle smooth camera roll for cinematic vitality
+        roll_angle = roll_deg * math.sin(u * math.pi * 2.0) * (1.0 if scene_idx % 2 == 0 else -1.0)
+        if abs(roll_angle) > 0.05:
+            crop_im = crop_im.rotate(roll_angle, resample=bilinear, expand=False)
+
+        arr = np.asarray(crop_im, dtype=np.float32)
+        light_mod = 1.0 + light_amp * math.sin(u * math.pi) * (radial[..., 0] - 0.72)
+        arr = np.clip(arr * light_mod[..., None], 0, 255).astype(np.uint8)
+        return arr
 
     clip = apply_duration(DynamicVideoClip(make_frame, duration=safe_dur), safe_dur)
     try:
@@ -826,7 +862,7 @@ def build_25d_parallax_clip(
             fps=ANIMATION_FPS,
             codec="libx264",
             audio=False,
-            ffmpeg_params=["-crf", "19", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
+            ffmpeg_params=["-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
             logger=None,
         )
         return out_path
@@ -941,7 +977,7 @@ def _fallback_scenes_from_prompt(story_cmd, num_scenes, cast_list, source_inspir
             "kannada_narration": f"ದೃಶ್ಯ {i + 1}: {line}",
             "emotion": "Dramatic & Tense" if i % 2 == 0 else "Urgent & Sharp",
             "motion": motions[i % len(motions)],
-            "action_motion": f"{speaker} acting with expressive facial cues and controlled camera movement",
+            "action_motion": f"{speaker} acting with expressive facial cues and smooth camera movement",
             "suggested_fx": fxs[i % len(fxs)],
             "suggested_sfx": sfxs[i % len(sfxs)],
             "visual": f"Dramatic cinema shot of {speaker} in scene {i + 1}: {story_cmd[:180]}",
@@ -1322,7 +1358,7 @@ with tab_video:
     render_tab_timer("tab3_video", "Tab 3: Video & Gallery Editor")
     st.markdown("### 3. Gallery Clips, AI Scene Generator & Clip Trimmer")
 
-    face_col1, face_col2 = st.columns([2, 2])
+    face_col1, face_col2, face_col3 = st.columns([1.6, 1.7, 1.7])
     cast_names_tab3 = [c["name"] for c in st.session_state.cast] or [DEFAULT_CAST[0]["name"]]
     with face_col1:
         st.session_state.use_same_face_all_scenes = st.checkbox(
@@ -1342,6 +1378,15 @@ with tab_video:
             )
         else:
             st.caption("Unchecked: each scene uses its own speaking character's face.")
+    with face_col3:
+        cur_ms = st.session_state.motion_strength_mode
+        ms_idx = MOTION_INTENSITY_CHOICES.index(cur_ms) if cur_ms in MOTION_INTENSITY_CHOICES else 0
+        st.session_state.motion_strength_mode = st.selectbox(
+            "Smooth Motion Intensity",
+            MOTION_INTENSITY_CHOICES,
+            index=ms_idx,
+            key="tab3_motion_strength_sel",
+        )
 
     imp_c1, imp_c2 = st.columns(2)
     with imp_c1:
@@ -1395,6 +1440,7 @@ with tab_video:
                         saturation=st.session_state.editor_saturation,
                         video_fx=st.session_state.editor_video_fx,
                         bg_mode=st.session_state.bg_fit_mode,
+                        motion_strength=st.session_state.motion_strength_mode,
                     )
                     st.session_state.scene_videos.append(vp)
                     added_count += 1
@@ -1416,11 +1462,11 @@ with tab_video:
         vid_engine = st.selectbox(
             "AI Video Animation Engine",
             [
-                "Auto (Google Veo 2 -> HF Wan 2.1 -> fal.ai -> 2.5D Cinema Fallback)",
+                "Auto (Google Veo 2 -> HF Wan 2.1 -> fal.ai -> Smooth 2.5D Motion Fallback)",
                 "Google Veo 2.0",
                 "Hugging Face Video (Wan 2.1 I2V)",
                 "fal.ai Image-to-Video",
-                "2.5D Depth Parallax Cinema (Instant Free)",
+                "Smooth 2.5D Cinema Motion (Instant Free)",
             ],
         )
     with eng_c3:
@@ -1474,7 +1520,7 @@ with tab_video:
             gen_mp4 = None
             vid_src = ""
 
-            if "2.5D Depth Parallax" not in vid_engine:
+            if "Smooth 2.5D Cinema Motion" not in vid_engine:
                 gen_mp4, vid_src, vid_errs = generate_true_ai_video_clip(
                     video_engine=vid_engine,
                     hf_token=hf_token,
@@ -1507,6 +1553,7 @@ with tab_video:
                     saturation=st.session_state.editor_saturation,
                     video_fx=sc.get("suggested_fx", st.session_state.editor_video_fx),
                     bg_mode=st.session_state.bg_fit_mode,
+                    motion_strength=st.session_state.motion_strength_mode,
                 )
                 new_videos.append(vid_out)
 
