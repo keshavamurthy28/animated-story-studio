@@ -114,6 +114,7 @@ MOTION_CHOICES = ["Auto Alternate", "Zoom In", "Zoom Out", "Pan Right", "Pan Lef
 SUBTITLE_POSITIONS = ["Bottom", "Center", "Top"]
 ANIMATION_FPS = 24
 MAX_HISTORY_STEPS = 5
+STUCK_TIMEOUT_SECONDS = 300  # 5 minutes
 
 TTS_VOICES = {
     "English (Male - Deep Boss / Storyteller)": "en-US-ChristopherNeural",
@@ -256,9 +257,38 @@ for key, default in [
     ("undo_stack", []),
     ("redo_stack", []),
     ("last_history_label", ""),
+    ("tab_timers", {}),
 ]:
     if key not in st.session_state:
         st.session_state[key] = default
+
+
+def render_tab_timer(tab_key: str, tab_label: str):
+    """Display elapsed time in this tab and show a Refresh button after ~5 minutes."""
+    now = time.time()
+    timers = st.session_state.tab_timers
+    if tab_key not in timers:
+        timers[tab_key] = now
+
+    elapsed = int(max(0, now - timers[tab_key]))
+    mins, secs = divmod(elapsed, 60)
+    t_col1, t_col2, t_col3 = st.columns([3, 1.3, 1.3])
+    with t_col1:
+        st.caption(f"⏱️ **{tab_label}** — Active time: **{mins:02d}:{secs:02d}**")
+    with t_col2:
+        if st.button("🔄 Refresh Tab", key=f"refresh_{tab_key}", use_container_width=True):
+            timers[tab_key] = time.time()
+            st.rerun()
+    with t_col3:
+        if st.button("⏱️ Reset Timer", key=f"reset_timer_{tab_key}", use_container_width=True):
+            timers[tab_key] = time.time()
+            st.rerun()
+
+    if elapsed >= STUCK_TIMEOUT_SECONDS:
+        st.warning(
+            f"This tab has been open/running for **{mins}m {secs:02d}s** (5+ minutes). "
+            "If a task looks stuck, click **🔄 Refresh Tab** above or use the top-right **Stop** button."
+        )
 
 
 # --- HISTORY & WIDGET SYNC ---
@@ -1096,6 +1126,7 @@ tab_cast, tab_script, tab_video, tab_audio, tab_export = st.tabs([
 
 # === TAB 1: MULTI-CHARACTER CAST & REFERENCE PHOTOS ===
 with tab_cast:
+    render_tab_timer("tab1_cast", "Tab 1: Character Cast & Photos")
     st.markdown("### 1. Define Your Cast (Keeps Every Character's Face & Outfit Consistent)")
     st.session_state.lock_character_enabled = st.checkbox(
         "Enforce Character Cast Appearance Lock in Every Scene", value=st.session_state.lock_character_enabled
@@ -1141,6 +1172,7 @@ with tab_cast:
 
 # === TAB 2: STORY & SOCIAL/GALLERY REWRITER ===
 with tab_script:
+    render_tab_timer("tab2_script", "Tab 2: Story & Social/Gallery Rewriter")
     st.markdown("### 2. Create Original Stories or Rewrite Copied Social Media / Gallery Stories")
     story_concept = st.text_area(
         "Your Story Idea or Direction:",
@@ -1200,6 +1232,7 @@ with tab_script:
 
     if st.button("✨ Generate / Rewrite Multi-Character Script (Gemini)", type="primary", use_container_width=True):
         record_undo_step("Generate/Rewrite Script")
+        st.session_state.tab_timers["tab2_script"] = time.time()
         with st.spinner("Crafting fresh scenes, hooks, and dialogue..."):
             scenes_out, err = generate_ai_script(
                 gemini_key=gemini_key,
@@ -1270,6 +1303,7 @@ with tab_script:
 
 # === TAB 3: VIDEO & GALLERY EDITOR ===
 with tab_video:
+    render_tab_timer("tab3_video", "Tab 3: Video & Gallery Editor")
     st.markdown("### 3. Gallery Clips, AI Scene Generator & Clip Trimmer")
 
     imp_c1, imp_c2 = st.columns(2)
@@ -1357,6 +1391,7 @@ with tab_video:
 
     if st.button("🚀 Generate All Character Visuals & Video Clips", type="primary", use_container_width=True):
         record_undo_step("Generate Scene Videos")
+        st.session_state.tab_timers["tab3_video"] = time.time()
         os.makedirs("generated_keyframes", exist_ok=True)
         os.makedirs("generated_videos", exist_ok=True)
 
@@ -1488,6 +1523,7 @@ with tab_video:
 
 # === TAB 4: MULTI-VOICE, SFX & BGM ===
 with tab_audio:
+    render_tab_timer("tab4_audio", "Tab 4: Multi-Voice, SFX & BGM")
     st.markdown("### 4. Multi-Character Neural Voiceover, Sound Effects & BGM")
     a_c1, a_c2, a_c3 = st.columns(3)
     with a_c1:
@@ -1499,6 +1535,7 @@ with tab_audio:
 
     st.info("Each scene automatically uses the voice assigned to its **Speaking Character** in Tab 1!")
     if st.button("🎙️ Generate Multi-Character Dialogue Voices (edge-tts)", type="primary", use_container_width=True):
+        st.session_state.tab_timers["tab4_audio"] = time.time()
         os.makedirs("generated_audio", exist_ok=True)
         cast_lookup = {c["name"]: c for c in st.session_state.cast}
         aud_paths = []
@@ -1540,12 +1577,14 @@ with tab_audio:
 
 # === TAB 5: RENDER FINAL MOVIE ===
 with tab_export:
+    render_tab_timer("tab5_export", "Tab 5: Render Final Movie")
     st.markdown("### 5. Assemble & Export Final Cinema Drama / Reel MP4")
     if st.button("🎬 Render Final Full-Resolution MP4", type="primary", use_container_width=True):
         vids = [p for p in st.session_state.scene_videos if os.path.exists(p)]
         if not vids:
             st.error("Generate or upload scene clips in Tab 3 first.")
         else:
+            st.session_state.tab_timers["tab5_export"] = time.time()
             os.makedirs("final_exports", exist_ok=True)
             final_mp4 = os.path.join("final_exports", f"AI_Cinema_Series_{int(time.time())}.mp4")
             assembled_clips, handles, dialogue_intervals = [], [], []
