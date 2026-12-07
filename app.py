@@ -239,6 +239,8 @@ for key, default in [
     ("voice_volume", 1.0),
     ("sfx_volume", 0.70),
     ("lock_character_enabled", True),
+    ("use_same_face_all_scenes", True),
+    ("shared_face_cast_name", DEFAULT_CAST[0]["name"]),
     ("animation_style_name", "Photorealistic AI Cinema Drama (Like Vertical Series)"),
     ("gen_batch_id", 0),
     ("format_preset", "9:16 Reels / Shorts / Vertical Drama"),
@@ -1127,10 +1129,24 @@ tab_cast, tab_script, tab_video, tab_audio, tab_export = st.tabs([
 # === TAB 1: MULTI-CHARACTER CAST & REFERENCE PHOTOS ===
 with tab_cast:
     render_tab_timer("tab1_cast", "Tab 1: Character Cast & Photos")
-    st.markdown("### 1. Define Your Cast (Keeps Every Character's Face & Outfit Consistent)")
+    st.markdown("### 1. Define Your Cast & Face Consistency Mode")
     st.session_state.lock_character_enabled = st.checkbox(
-        "Enforce Character Cast Appearance Lock in Every Scene", value=st.session_state.lock_character_enabled
+        "Enforce Character Appearance Lock", value=st.session_state.lock_character_enabled
     )
+
+    cast_names_all = [c["name"] for c in st.session_state.cast] or [DEFAULT_CAST[0]["name"]]
+    st.session_state.use_same_face_all_scenes = st.checkbox(
+        "☑️ Use the SAME face across ALL scenes (uncheck to use different faces per speaker)",
+        value=st.session_state.use_same_face_all_scenes,
+    )
+    if st.session_state.use_same_face_all_scenes:
+        cur_shared = st.session_state.shared_face_cast_name
+        sh_idx = cast_names_all.index(cur_shared) if cur_shared in cast_names_all else 0
+        st.session_state.shared_face_cast_name = st.selectbox(
+            "Select Which Character's Face & Reference Photo to Use for Every Scene",
+            cast_names_all,
+            index=sh_idx,
+        )
 
     if st.button("➕ Add New Character to Cast"):
         record_undo_step("Add Cast Member")
@@ -1306,6 +1322,27 @@ with tab_video:
     render_tab_timer("tab3_video", "Tab 3: Video & Gallery Editor")
     st.markdown("### 3. Gallery Clips, AI Scene Generator & Clip Trimmer")
 
+    face_col1, face_col2 = st.columns([2, 2])
+    cast_names_tab3 = [c["name"] for c in st.session_state.cast] or [DEFAULT_CAST[0]["name"]]
+    with face_col1:
+        st.session_state.use_same_face_all_scenes = st.checkbox(
+            "☑️ Same face across all scenes",
+            value=st.session_state.use_same_face_all_scenes,
+            key="tab3_same_face_chk",
+        )
+    with face_col2:
+        if st.session_state.use_same_face_all_scenes:
+            cur_sh3 = st.session_state.shared_face_cast_name
+            sh3_idx = cast_names_tab3.index(cur_sh3) if cur_sh3 in cast_names_tab3 else 0
+            st.session_state.shared_face_cast_name = st.selectbox(
+                "Locked Face Character",
+                cast_names_tab3,
+                index=sh3_idx,
+                key="tab3_shared_face_sel",
+            )
+        else:
+            st.caption("Unchecked: each scene uses its own speaking character's face.")
+
     imp_c1, imp_c2 = st.columns(2)
     with imp_c1:
         yt_or_mp4 = st.text_input(
@@ -1397,6 +1434,7 @@ with tab_video:
 
         style_desc = ANIMATION_STYLES[st.session_state.animation_style_name]
         cast_lookup = {c["name"]: c for c in st.session_state.cast}
+        shared_char = cast_lookup.get(st.session_state.shared_face_cast_name, st.session_state.cast[0])
 
         new_images, new_videos = [], []
         prog = st.progress(0.0)
@@ -1404,7 +1442,7 @@ with tab_video:
 
         for idx, sc in enumerate(st.session_state.scenes):
             speaker_name = sc.get("speaker", "")
-            char_obj = cast_lookup.get(speaker_name, st.session_state.cast[0])
+            char_obj = shared_char if st.session_state.use_same_face_all_scenes else cast_lookup.get(speaker_name, st.session_state.cast[0])
             char_desc = char_obj["appearance"] if st.session_state.lock_character_enabled else ""
             char_ref = char_obj.get("ref_photo", "")
 
@@ -1422,7 +1460,7 @@ with tab_video:
                 target_w=width,
                 target_h=height,
                 ref_photo_path=char_ref,
-                seed=800 + idx * 29,
+                seed=800 if st.session_state.use_same_face_all_scenes else (800 + idx * 29),
             )
 
             if pil_kf is not None:
