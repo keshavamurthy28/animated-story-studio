@@ -170,7 +170,7 @@ DEFAULT_SCENES = [
         "suggested_sfx": "🔥 Lighter / Fire Flicker",
         "visual": "Close-up portrait of Don Julian sitting in a dark mahogany library lighting a cigar with a metallic lighter, warm flame illuminating his face, blurred bookshelves behind",
         "trim_start": 0.0,
-        "trim_end": 0.0,  # 0.0 means full clip length
+        "trim_end": 0.0,
     },
     {
         "speaker": "Marco (Bodyguard)",
@@ -397,7 +397,6 @@ def build_ducked_bgm_clip(bgm_raw, total_dur, dialogue_intervals, base_vol, duck
     cursor = 0.0
     for s, e in merged:
         if s > cursor + 0.02:
-            seg_normal = subclip_safe(bgm_raw, cursor % max(0.1, float(bgm_raw.duration or total_dur)), cursor % max(0.1, float(bgm_raw.duration or total_dur)) + (s - cursor))
             segments.append(scale_audio_volume(loop_clip_safe(bgm_raw, s - cursor), base_vol))
         segments.append(scale_audio_volume(loop_clip_safe(bgm_raw, e - s), duck_vol))
         cursor = e
@@ -539,7 +538,7 @@ def generate_ai_keyframe(
             raise RuntimeError("Gemini API key missing")
         client = genai.Client(api_key=gemini_key.strip())
         last_e = RuntimeError("Gemini image generation failed")
-        for model_id in ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"]:
+        for model_id in ["gemini-2.5-flash-image"]:
             try:
                 contents = [clean_p]
                 if ref_photo_path and os.path.exists(ref_photo_path):
@@ -944,7 +943,7 @@ Return ONLY a valid JSON array of {num_scenes} objects (no markdown fences) with
     contents.append(prompt)
 
     last_err = "Unknown error"
-    for model_name in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+    for model_name in ["gemini-2.5-flash", "gemini-3.8-flash"]:
         try:
             resp = client.models.generate_content(model=model_name, contents=contents)
             raw = (resp.text or "").strip()
