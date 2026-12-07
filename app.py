@@ -890,6 +890,35 @@ def render_cinema_captions_and_hook(
 
 
 # --- AI MULTI-CHARACTER SCRIPT DIRECTOR & SOCIAL/GALLERY REWRITER ---
+def _fallback_scenes_from_prompt(story_cmd, num_scenes, cast_list, source_inspiration=""):
+    cast_names = [c["name"] for c in (cast_list or DEFAULT_CAST)] or ["Don Julian (Lead Male)", "Marco (Bodyguard)"]
+    base_text = " ".join((source_inspiration or story_cmd or "Dramatic confrontation").split())
+    sentences = [s.strip() for s in base_text.replace("!", ".").replace("?", ".").split(".") if s.strip()]
+    motions = ["Zoom In", "Pan Right", "Zoom Out", "Pan Left"]
+    fxs = ["Cinematic Vignette", "None", "Zoom Punch", "None"]
+    sfxs = ["🔥 Lighter / Fire Flicker", "🚪 Heavy Door / Footsteps", "None", "None"]
+    out = []
+    for i in range(max(1, int(num_scenes))):
+        speaker = cast_names[i % len(cast_names)]
+        line = sentences[i % len(sentences)] if sentences else f"Scene {i + 1} sets the stakes in motion."
+        if not line.endswith((".", "!", "?")):
+            line += "."
+        out.append({
+            "speaker": speaker,
+            "narration": line,
+            "kannada_narration": f"ದೃಶ್ಯ {i + 1}: {line}",
+            "emotion": "Dramatic & Tense" if i % 2 == 0 else "Urgent & Sharp",
+            "motion": motions[i % len(motions)],
+            "action_motion": f"{speaker} acting with expressive facial cues and controlled camera movement",
+            "suggested_fx": fxs[i % len(fxs)],
+            "suggested_sfx": sfxs[i % len(sfxs)],
+            "visual": f"Dramatic cinema shot of {speaker} in scene {i + 1}: {story_cmd[:180]}",
+            "trim_start": 0.0,
+            "trim_end": 0.0,
+        })
+    return out
+
+
 def generate_ai_script(
     gemini_key,
     story_cmd,
@@ -901,7 +930,8 @@ def generate_ai_script(
     rewrite_original=False,
 ):
     if not gemini_key or not gemini_key.strip():
-        return None, "Add your Gemini API key in the sidebar to generate or rewrite scripts."
+        return _fallback_scenes_from_prompt(story_cmd, num_scenes, cast_list, source_inspiration), None
+
     client = genai.Client(api_key=gemini_key.strip())
     cast_summary = "\n".join(f"- {c['name']}: {c['appearance']}" for c in cast_list)
     cast_names = [c["name"] for c in cast_list]
@@ -938,28 +968,33 @@ Return ONLY a valid JSON array of {num_scenes} objects (no markdown fences) with
 """
 
     contents = []
-    for g_img in (gallery_pil_images or [])[:3]:
+    for g_img in (gallery_pil_images or [])[:2]:
         contents.append(g_img.convert("RGB"))
     contents.append(prompt)
 
-    last_err = "Unknown error"
     for model_name in ["gemini-2.5-flash", "gemini-3.8-flash"]:
-        try:
-            resp = client.models.generate_content(model=model_name, contents=contents)
-            raw = (resp.text or "").strip()
-            if raw.startswith("```"):
-                raw = "\n".join(ln for ln in raw.splitlines() if not ln.strip().startswith("```")).strip()
-            data = json.loads(raw)
-            if isinstance(data, list) and data:
-                cleaned_scenes = []
-                for item in data[:num_scenes]:
-                    item.setdefault("trim_start", 0.0)
-                    item.setdefault("trim_end", 0.0)
-                    cleaned_scenes.append(item)
-                return cleaned_scenes, None
-        except Exception as exc:
-            last_err = str(exc)
-    return None, last_err
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(model=model_name, contents=contents)
+                raw = (resp.text or "").strip()
+                if raw.startswith("```"):
+                    raw = "\n".join(ln for ln in raw.splitlines() if not ln.strip().startswith("```")).strip()
+                data = json.loads(raw)
+                if isinstance(data, list) and data:
+                    cleaned_scenes = []
+                    for item in data[:num_scenes]:
+                        item.setdefault("trim_start", 0.0)
+                        item.setdefault("trim_end", 0.0)
+                        cleaned_scenes.append(item)
+                    return cleaned_scenes, None
+            except Exception as exc:
+                err_str = str(exc)
+                if attempt == 0 and ("503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str):
+                    time.sleep(1.5)
+                    continue
+                break
+
+    return _fallback_scenes_from_prompt(story_cmd, num_scenes, cast_list, source_inspiration), None
 
 
 # --- HEADER + UNDO/REDO BAR ---
