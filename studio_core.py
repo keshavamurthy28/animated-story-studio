@@ -403,6 +403,23 @@ def run_async(coro):
         return asyncio.run(coro)
 
 
+def compile_scene_prompt(scene: dict, style_desc: str, character_bible: str = "", place_bible: str = "", style_lock: str = "") -> str:
+    if isinstance(scene, dict) and (scene.get("compiled_prompt") or "").strip():
+        return " ".join(str(scene["compiled_prompt"]).split())[:1400]
+    sc_vis = (scene.get("visual") or scene.get("visual_prompt") or "").strip() if isinstance(scene, dict) else ""
+    char_txt = (character_bible or (scene.get("character_desc") if isinstance(scene, dict) else "") or "").strip()
+    place_txt = (place_bible or (scene.get("place_desc") if isinstance(scene, dict) else "") or "").strip()
+    lock_txt = (style_lock or "").strip()
+    parts = [
+        style_desc.strip() if style_desc else "",
+        f"Character: {char_txt}" if char_txt else "",
+        f"Setting: {place_txt}" if place_txt else "",
+        sc_vis,
+        lock_txt,
+    ]
+    return " | ".join(p for p in parts if p)[:1400]
+
+
 # --- MOVIEPY V1/V2 COMPATIBILITY HELPERS ---
 def apply_duration(clip, duration):
     return clip.with_duration(duration) if hasattr(clip, "with_duration") else clip.set_duration(duration)
@@ -446,7 +463,6 @@ def _write_wav_mono(path: str, samples: np.ndarray, sr: int = 22050):
 
 
 def generate_procedural_bgm(preset_key: str, duration: float = 16.0, out_dir: str = "generated_audio") -> str:
-    """Generates 100% free, copyright-free procedural background music locally."""
     kind = preset_key.replace("builtin:", "")
     out_path = os.path.join(out_dir, f"bgm_{kind}_{int(duration)}s.wav")
     if os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
@@ -483,7 +499,7 @@ def generate_procedural_bgm(preset_key: str, duration: float = 16.0, out_dir: st
         swell = 0.4 + 0.6 * (0.5 - 0.5 * np.cos(2 * np.pi * t / max(1.0, duration)))
         drum = 0.25 * np.exp(-((t % 1.0) * 10.0)) * np.sin(2 * np.pi * 60.0 * t)
         sig = (sub + fifth) * swell + drum
-    else:  # warm_ambient
+    else:
         sig = (
             0.25 * np.sin(2 * np.pi * 174.61 * t)
             + 0.20 * np.sin(2 * np.pi * 220.0 * t)
@@ -527,7 +543,7 @@ def generate_procedural_sfx(sfx_key: str, out_dir: str = "generated_audio") -> s
         dur = 0.35
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
         sig = 0.65 * np.exp(-t * 18.0) * np.sin(2 * np.pi * (520.0 + 600.0 * t) * t)
-    else:  # swoosh
+    else:
         dur = 0.9
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
         rng = np.random.default_rng(42)
@@ -614,6 +630,23 @@ def ensure_exact_size(pil_img, target_w, target_h, bg_mode="Crop Fill"):
     return resized.crop((left, top, left + target_w, top + target_h))
 
 
+def _shift_channel_clamped(channel: Image.Image, offset_x: int) -> Image.Image:
+    arr = np.asarray(channel)
+    out = np.empty_like(arr)
+    w = arr.shape[1]
+    if offset_x > 0:
+        shift = min(offset_x, w)
+        out[:, shift:] = arr[:, : w - shift]
+        out[:, :shift] = arr[:, :1]
+    elif offset_x < 0:
+        shift = min(-offset_x, w)
+        out[:, : w - shift] = arr[:, shift:]
+        out[:, w - shift :] = arr[:, -1:]
+    else:
+        return channel
+    return Image.fromarray(out)
+
+
 def apply_pil_effects(pil_img, brightness=1.0, contrast=1.0, saturation=1.0, blur_radius=0.0, video_fx="None", sharpness=1.0):
     out = pil_img.convert("RGB")
     if abs(brightness - 1.0) > 0.01:
@@ -669,32 +702,20 @@ def apply_pil_effects(pil_img, brightness=1.0, contrast=1.0, saturation=1.0, blu
         out = Image.fromarray(np.clip(arr * vig, 0, 255).astype(np.uint8))
     elif video_fx == "Glitch RGB":
         r, g, b = out.split()
-        r = ImageChops_shift(r, 8)
+        r = _shift_channel_clamped(r, 8)
         b = ImageEnhance.Contrast(b).enhance(1.20)
         out = Image.merge("RGB", (r, g, b))
     return out
 
 
-def ImageChops_shift(channel, offset_x: int):
-    arr = np.asarray(channel)
-    shifted = np.roll(arr, offset_x, axis=1)
-    return Image.fromarray(shifted)
-
-
 # --- SOCIAL MEDIA SEARCH & DOWNLOADER (FREE YT-DLP) ---
 def search_social_media_ytdlp(query: str, max_results: int = 8) -> list:
-    """Searches YouTube/Shorts by keyword using yt-dlp (no API key required)."""
     clean_q = (query or "").strip()
     if not clean_q:
         return []
     import yt_dlp
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": True,
-        "skip_download": True,
-    }
+    ydl_opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
     results = []
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(f"ytsearch{max_results}:{clean_q}", download=False)
@@ -762,7 +783,7 @@ def download_media_or_youtube(raw_url, media_kind="video", prefix="media"):
     return out_path
 
 
-# --- PROCEDURAL FALLBACK GRAPHIC (GUARANTEES ZERO CRASHES) ---
+# --- PROCEDURAL FALLBACK GRAPHIC ---
 def build_procedural_cinema_card(prompt_text: str, target_w: int, target_h: int, seed: int = 42) -> Image.Image:
     rng = np.random.default_rng(seed)
     yy, xx = np.mgrid[0:target_h, 0:target_w].astype(np.float32)
@@ -903,7 +924,7 @@ def generate_ai_keyframe(
     return build_procedural_cinema_card(clean_p, target_w, target_h, seed=seed), "Procedural Cinema Graphic (Offline Fallback)", errors
 
 
-# --- TRUE AI VIDEO GENERATION (IMAGE-TO-VIDEO & TEXT-TO-VIDEO) ---
+# --- TRUE AI VIDEO GENERATION ---
 def generate_true_ai_video_clip(
     video_engine,
     hf_token,
@@ -1000,6 +1021,7 @@ def build_25d_parallax_clip(
     video_fx="None",
     bg_mode="Crop Fill",
     motion_strength="Strong & Smooth (Recommended)",
+    bake_effects=True,
 ):
     resampling = getattr(Image, "Resampling", Image).LANCZOS
     bilinear = getattr(Image, "Resampling", Image).BILINEAR
@@ -1016,7 +1038,8 @@ def build_25d_parallax_clip(
 
     with Image.open(img_path) as im:
         base_rgb = ensure_exact_size(im.convert("RGB"), target_w, target_h, bg_mode=bg_mode)
-    base_rgb = apply_pil_effects(base_rgb, brightness, contrast, saturation, blur_radius, video_fx)
+    if bake_effects:
+        base_rgb = apply_pil_effects(base_rgb, brightness, contrast, saturation, blur_radius, video_fx)
 
     overscan = 1.32
     cw, ch = int(round(target_w * overscan)), int(round(target_h * overscan))
@@ -1101,7 +1124,6 @@ def build_25d_parallax_clip(
 
 # --- VIDEO TRANSITION ENGINE ---
 def concatenate_with_transitions(clips: list, transition_name: str, trans_dur: float = 0.45):
-    """Joins clips with smooth transitions (Crossfade, Fade Through Black, Slide, Zoom, or Hard Cut)."""
     if not clips:
         raise ValueError("No clips to concatenate.")
     if len(clips) == 1 or "None" in transition_name:
@@ -1130,7 +1152,6 @@ def concatenate_with_transitions(clips: list, transition_name: str, trans_dur: f
             faded.append(_transform(c, fade_fn))
         return concatenate_videoclips(faded, method="compose")
 
-    # Crossfade / Slide / Zoom overlap transitions
     total_clips = len(clips)
     seg_starts = [0.0]
     for idx in range(total_clips - 1):
@@ -1152,8 +1173,8 @@ def concatenate_with_transitions(clips: list, transition_name: str, trans_dur: f
         if len(active) == 1:
             return active[0][1].get_frame(active[0][2])
 
-        idx_a, c_a, lt_a, _, en_a = active[0]
-        idx_b, c_b, lt_b, st_b, _ = active[1]
+        _, c_a, lt_a, _, en_a = active[0]
+        _, c_b, lt_b, st_b, _ = active[1]
         ov = max(0.05, en_a - st_b)
         u = max(0.0, min(1.0, (t - st_b) / ov))
         u_smooth = u * u * (3.0 - 2.0 * u)
@@ -1195,12 +1216,10 @@ def concatenate_with_transitions(clips: list, transition_name: str, trans_dur: f
             )
             return np.clip(zoom_a * (1.0 - u_smooth) + f_b.astype(np.float32) * u_smooth, 0, 255).astype(np.uint8)
 
-        # Default: Crossfade
         return np.clip(f_a.astype(np.float32) * (1.0 - u_smooth) + f_b.astype(np.float32) * u_smooth, 0, 255).astype(np.uint8)
 
     out_vid = apply_duration(DynamicVideoClip(make_trans_frame, duration=total_duration), total_duration)
 
-    # Combine audio tracks at their shifted start times
     aud_tracks = []
     for idx, c in enumerate(clips):
         if c.audio is not None:
@@ -1441,6 +1460,7 @@ def render_final_video_pipeline(
     bgm_duck_enabled: bool,
     bgm_duck_volume: float,
     out_prefix: str = "Studio_Reel",
+    effects_already_baked: bool = False,
 ) -> str:
     os.makedirs("final_exports", exist_ok=True)
     final_mp4 = os.path.join("final_exports", f"{out_prefix}_{int(time.time())}.mp4")
@@ -1502,13 +1522,14 @@ def render_final_video_pipeline(
 
             def frame_pipeline(gf, t, s_txt=sub_txt, fx_name=active_fx):
                 pil = ensure_exact_size(Image.fromarray(gf(t)), width, height, bg_fit_mode)
-                pil = apply_pil_effects(
-                    pil,
-                    brightness=brightness,
-                    contrast=contrast,
-                    saturation=saturation,
-                    video_fx=fx_name,
-                )
+                if not effects_already_baked:
+                    pil = apply_pil_effects(
+                        pil,
+                        brightness=brightness,
+                        contrast=contrast,
+                        saturation=saturation,
+                        video_fx=fx_name,
+                    )
                 pil = render_cinema_captions_and_hook(
                     frame_pil=pil,
                     subtitle_text=s_txt,
@@ -1657,15 +1678,7 @@ STORY_GENRES = {
 }
 
 
-def generate_story_continuation(
-    gemini_key: str,
-    title: str,
-    genre: str,
-    mode: str,
-    draft_text: str,
-    direction_hint: str = "",
-) -> tuple:
-    """Continues the user's story, novel chapter, or movie screenplay in the chosen genre."""
+def generate_story_continuation(gemini_key: str, title: str, genre: str, mode: str, draft_text: str, direction_hint: str = "") -> tuple:
     genre_info = STORY_GENRES.get(genre, STORY_GENRES["Thriller / Suspense"])
     clean_draft = (draft_text or "").strip()
 
@@ -1696,7 +1709,6 @@ Write the next 1-2 paragraphs (or next screenplay beat if Mode is Movie / Web Se
         except Exception as exc:
             return genre_info["continue_template"], f"Gemini fallback ({exc})"
 
-    # Free offline genre-aware continuation
     hint_line = f" {direction_hint.strip()}" if direction_hint and direction_hint.strip() else ""
     if "Screenplay" in mode:
         return (
@@ -1707,14 +1719,7 @@ Write the next 1-2 paragraphs (or next screenplay beat if Mode is Movie / Web Se
     return f"{genre_info['continue_template']}{hint_line}".strip(), "Offline Genre Co-Writer (Add free Gemini key in sidebar for custom AI continuation)"
 
 
-def generate_story_suggestions(
-    gemini_key: str,
-    title: str,
-    genre: str,
-    mode: str,
-    draft_text: str,
-) -> tuple:
-    """Returns 4 actionable plot twists, dialogue hooks, or next-scene suggestions."""
+def generate_story_suggestions(gemini_key: str, title: str, genre: str, mode: str, draft_text: str) -> tuple:
     genre_info = STORY_GENRES.get(genre, STORY_GENRES["Thriller / Suspense"])
     clean_draft = (draft_text or "").strip()
 
@@ -1755,16 +1760,7 @@ Return ONLY a JSON array of 4 short, high-impact suggestions (no markdown fences
 
 
 # --- LIVE REAL-TIME PREVIEW RENDERER ---
-def extract_preview_source_image(
-    scene_idx: int,
-    images: list,
-    scene_videos: list,
-    gallery_images: list,
-    scenes: list,
-    target_w: int,
-    target_h: int,
-) -> Image.Image:
-    """Gets the best available frame for the selected scene for instant live preview."""
+def extract_preview_source_image(scene_idx: int, images: list, scene_videos: list, gallery_images: list, scenes: list, target_w: int, target_h: int) -> Image.Image:
     if scene_idx < len(images) and os.path.exists(images[scene_idx]):
         with Image.open(images[scene_idx]) as im:
             return im.convert("RGB")
@@ -1809,20 +1805,11 @@ def render_live_preview_frame(
     hook_text: str,
     hook_highlights: str,
 ) -> Image.Image:
-    """Renders an instant live preview frame reflecting every visual & caption edit."""
     pw = max(360, int(target_w * 0.5))
     ph = max(360, int(target_h * 0.5))
     pil = ensure_exact_size(base_pil, pw, ph, bg_mode=bg_fit_mode)
-    pil = apply_pil_effects(
-        pil,
-        brightness=brightness,
-        contrast=contrast,
-        saturation=saturation,
-        blur_radius=blur_radius,
-        video_fx=video_fx,
-        sharpness=sharpness,
-    )
-    pil = render_cinema_captions_and_hook(
+    pil = apply_pil_effects(pil, brightness=brightness, contrast=contrast, saturation=saturation, blur_radius=blur_radius, video_fx=video_fx, sharpness=sharpness)
+    return render_cinema_captions_and_hook(
         frame_pil=pil,
         subtitle_text=subtitle_text,
         target_w=pw,
@@ -1834,7 +1821,6 @@ def render_live_preview_frame(
         hook_text=hook_text,
         hook_highlights=hook_highlights,
     )
-    return pil
 
 
 # --- PERSISTENT GENRE-BASED STORY, NOVEL & SCRIPT LIBRARY ---
@@ -1847,7 +1833,6 @@ def _slugify_name(text: str) -> str:
 
 
 def save_story_to_genre_library(title: str, chapters: list) -> str:
-    """Saves a story/novel/script into saved_stories/<primary_genre>/<story_slug>.json."""
     primary_genre = (chapters[0].get("genre") if chapters else None) or "Thriller / Suspense"
     genre_folder = os.path.join(STORIES_ROOT_DIR, _slugify_name(primary_genre))
     os.makedirs(genre_folder, exist_ok=True)
@@ -1864,7 +1849,6 @@ def save_story_to_genre_library(title: str, chapters: list) -> str:
 
 
 def list_saved_stories_by_genre(genre_filter: str = "All") -> list:
-    """Lists all saved stories organized by genre folder."""
     if not os.path.exists(STORIES_ROOT_DIR):
         return []
     entries = []
@@ -1917,7 +1901,6 @@ def analyze_project_and_coach(
     hook_text: str,
     subtitle_lang: str,
 ) -> tuple:
-    """Returns (score_0_to_100, list_of_actionable_tips)."""
     score = 100
     tips = []
 
