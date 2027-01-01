@@ -21,12 +21,16 @@ from studio_core import (
     TTS_VOICES,
     VIDEO_FX_CHOICES,
     _get_secret,
+    analyze_project_and_coach,
     build_25d_parallax_clip,
     download_media_or_youtube,
+    extract_preview_source_image,
     generate_ai_keyframe,
     generate_true_ai_video_clip,
     render_final_video_pipeline,
+    render_live_preview_frame,
     resolve_bgm_path,
+    resolve_sfx_path,
     run_async,
 )
 
@@ -50,6 +54,8 @@ def init_studio_state():
         "editor_brightness": 1.0,
         "editor_contrast": 1.06,
         "editor_saturation": 1.08,
+        "editor_sharpness": 1.05,
+        "editor_blur": 0.0,
         "editor_video_fx": "None",
         "top_hook_enabled": True,
         "top_hook_text": "NEVER SPEAK FIRST IN AN ARGUMENT",
@@ -57,14 +63,19 @@ def init_studio_state():
         "subtitle_lang": "English",
         "subtitle_position": "Bottom",
         "subtitle_scale": 0.90,
+        "voice_style_label": list(TTS_VOICES.keys())[0],
         "voice_volume": 1.0,
         "bgm_volume": 0.24,
         "bgm_duck_enabled": True,
         "bgm_duck_volume": 0.08,
         "sfx_volume": 0.55,
+        "img_engine_choice": "Pollinations (Free No-Key)",
+        "vid_engine_choice": "Smooth 2.5D Cinema Motion (Instant Free)",
         "lock_character_enabled": True,
         "use_same_face_all_scenes": False,
         "shared_face_cast_name": DEFAULT_CAST[0]["name"],
+        "preview_scene_idx": 0,
+        "live_motion_preview_mp4": "",
         "gen_batch_id": 0,
         "undo_stack": [],
         "redo_stack": [],
@@ -86,6 +97,24 @@ def record_undo_step(label: str = "Edit"):
         st.session_state.undo_stack.pop(0)
     st.session_state.redo_stack.clear()
     st.session_state.last_history_label = label
+
+
+def button_selector(label: str, options: list, current_val: str, key_prefix: str, cols: int = 3, short_labels: dict = None) -> str:
+    """Renders a touch-friendly button grid selector instead of a dropdown."""
+    if label:
+        st.markdown(f"**{label}**")
+    selected = current_val if current_val in options else options[0]
+    for row_start in range(0, len(options), cols):
+        row_opts = options[row_start : row_start + cols]
+        col_objs = st.columns(len(row_opts))
+        for idx_c, opt in enumerate(row_opts):
+            disp = short_labels.get(opt, opt) if short_labels else opt
+            is_active = opt == selected
+            btn_type = "primary" if is_active else "secondary"
+            prefix = "✓ " if is_active else ""
+            if col_objs[idx_c].button(f"{prefix}{disp}", key=f"{key_prefix}_btn_{row_start + idx_c}", type=btn_type, use_container_width=True):
+                return opt
+    return selected
 
 
 def render_studio_css():
@@ -111,11 +140,17 @@ def render_studio_css():
             border-radius: 999px;
             margin-bottom: 6px;
         }
+        .preview-card {
+            background: #111827;
+            border: 1px solid #2b3548;
+            border-radius: 14px;
+            padding: 12px;
+        }
         .stButton > button {
             border-radius: 10px;
-            padding: 0.55rem 0.95rem;
+            padding: 0.45rem 0.75rem;
             font-weight: 600;
-            min-height: 44px;
+            min-height: 42px;
         }
         @media (max-width: 768px) {
             .studio-banner { padding: 12px 14px; }
@@ -129,44 +164,34 @@ def render_studio_css():
 
 def render_sidebar():
     with st.sidebar:
-        st.header("🎬 Studio Settings")
-        st.session_state.format_preset = st.selectbox(
-            "Output Video Format",
-            list(FORMAT_PRESETS.keys()),
-            index=list(FORMAT_PRESETS.keys()).index(st.session_state.format_preset),
-        )
+        st.header("🎬 Studio Format & Keys")
+        fmt_short = {
+            "9:16 Reels / Shorts / Vertical Drama": "📱 9:16 Reels",
+            "16:9 Movie / YouTube": "📺 16:9 YouTube",
+            "1:1 Square Post": "🟦 1:1 Square",
+            "4:5 Portrait Feed": "🖼️ 4:5 Feed",
+        }
+        new_fmt = button_selector("Output Aspect Ratio", list(FORMAT_PRESETS.keys()), st.session_state.format_preset, "sb_fmt", cols=2, short_labels=fmt_short)
+        if new_fmt != st.session_state.format_preset:
+            st.session_state.format_preset = new_fmt
+            st.rerun()
+
         width, height, ratio_str = FORMAT_PRESETS[st.session_state.format_preset]
         st.caption(f"Resolution: **{width} × {height}** (`{ratio_str}`)")
 
-        st.session_state.animation_style_name = st.selectbox(
-            "Visual / Animation Style",
-            list(ANIMATION_STYLES.keys()),
-            index=list(ANIMATION_STYLES.keys()).index(st.session_state.animation_style_name),
-        )
-        st.session_state.bg_fit_mode = st.selectbox(
-            "Photo/Video Fit Mode",
-            ["Crop Fill", "Blur Canvas"],
-            index=["Crop Fill", "Blur Canvas"].index(st.session_state.bg_fit_mode),
-        )
+        new_fit = button_selector("Fit Mode", ["Crop Fill", "Blur Canvas"], st.session_state.bg_fit_mode, "sb_fit", cols=2)
+        if new_fit != st.session_state.bg_fit_mode:
+            st.session_state.bg_fit_mode = new_fit
+            st.rerun()
 
-        with st.expander("🎨 Color Grading & Hook Banner", expanded=False):
-            st.session_state.editor_brightness = st.slider("Brightness", 0.6, 1.5, st.session_state.editor_brightness, 0.02)
-            st.session_state.editor_contrast = st.slider("Contrast", 0.6, 1.6, st.session_state.editor_contrast, 0.02)
-            st.session_state.editor_saturation = st.slider("Saturation", 0.5, 1.8, st.session_state.editor_saturation, 0.02)
-            st.session_state.editor_video_fx = st.selectbox(
-                "Global Filter / FX",
-                VIDEO_FX_CHOICES,
-                index=VIDEO_FX_CHOICES.index(st.session_state.editor_video_fx)
-                if st.session_state.editor_video_fx in VIDEO_FX_CHOICES
-                else 0,
-            )
-            st.session_state.top_hook_enabled = st.checkbox("Top Hook Banner", value=st.session_state.top_hook_enabled)
-            if st.session_state.top_hook_enabled:
-                st.session_state.top_hook_text = st.text_input("Hook Banner Text", value=st.session_state.top_hook_text)
-                st.session_state.top_hook_highlights = st.text_input("Yellow Highlight Words", value=st.session_state.top_hook_highlights)
+        style_short = {k: k.split("(")[0].strip() for k in ANIMATION_STYLES.keys()}
+        new_style = button_selector("Visual / Animation Style", list(ANIMATION_STYLES.keys()), st.session_state.animation_style_name, "sb_style", cols=1, short_labels=style_short)
+        if new_style != st.session_state.animation_style_name:
+            st.session_state.animation_style_name = new_style
+            st.rerun()
 
         with st.expander("🔑 Optional Free AI Keys ($0)", expanded=False):
-            st.caption("Works 100% free without keys using Pollinations + 2.5D Motion + Edge-TTS. Add free keys for Gemini/Veo/HF.")
+            st.caption("Works 100% free without keys. Add free keys for Gemini / Veo / Hugging Face.")
             gemini_key = st.text_input("Gemini API Key (Free Tier)", value=_get_secret("GEMINI_API_KEY"), type="password")
             hf_token = st.text_input("Hugging Face Token (Free)", value=_get_secret("HF_TOKEN"), type="password")
             cf_account_id = st.text_input("Cloudflare Account ID", value=_get_secret("CF_ACCOUNT_ID"), type="password")
@@ -182,13 +207,125 @@ def render_sidebar():
     }
 
 
+def render_live_preview_panel(key_prefix: str, width: int, height: int):
+    """Real-time live preview screen + 2s motion test + Creator Coach."""
+    with st.container(border=True):
+        st.markdown("### 📺 Live Real-Time Preview Screen")
+        scenes = st.session_state.scenes or DEFAULT_SCENES
+        num_sc = len(scenes)
+        cur_idx = min(st.session_state.preview_scene_idx, max(0, num_sc - 1))
+
+        # Scene switcher buttons
+        sc_opts = [f"Scene {i + 1}" for i in range(num_sc)]
+        chosen_sc_label = button_selector("Preview Scene", sc_opts, f"Scene {cur_idx + 1}", f"{key_prefix}_pv_sc", cols=min(4, max(1, num_sc)))
+        chosen_idx = sc_opts.index(chosen_sc_label)
+        if chosen_idx != cur_idx:
+            st.session_state.preview_scene_idx = chosen_idx
+            st.rerun()
+
+        sc_obj = scenes[cur_idx]
+        sub_txt = sc_obj.get("kannada_narration", "") if st.session_state.subtitle_lang == "Kannada" else sc_obj.get("narration", "")
+        scene_fx = sc_obj.get("suggested_fx", "None")
+        active_fx = scene_fx if (scene_fx and scene_fx != "None") else st.session_state.editor_video_fx
+
+        src_img = extract_preview_source_image(
+            scene_idx=cur_idx,
+            images=st.session_state.images,
+            scene_videos=st.session_state.scene_videos,
+            gallery_images=st.session_state.gallery_images,
+            scenes=scenes,
+            target_w=width,
+            target_h=height,
+        )
+        live_frame = render_live_preview_frame(
+            base_pil=src_img,
+            target_w=width,
+            target_h=height,
+            bg_fit_mode=st.session_state.bg_fit_mode,
+            brightness=st.session_state.editor_brightness,
+            contrast=st.session_state.editor_contrast,
+            saturation=st.session_state.editor_saturation,
+            sharpness=st.session_state.editor_sharpness,
+            blur_radius=st.session_state.editor_blur,
+            video_fx=active_fx,
+            subtitle_text=sub_txt,
+            subtitle_lang=st.session_state.subtitle_lang,
+            subtitle_position=st.session_state.subtitle_position,
+            subtitle_scale=st.session_state.subtitle_scale,
+            hook_enabled=st.session_state.top_hook_enabled,
+            hook_text=st.session_state.top_hook_text,
+            hook_highlights=st.session_state.top_hook_highlights,
+        )
+
+        st.image(live_frame, caption=f"Live Preview • Scene {cur_idx + 1} • FX: {active_fx} • Motion: {sc_obj.get('motion', 'Zoom In')}", use_container_width=True)
+
+        if st.button("⚡ Render 2s Live Motion Preview", key=f"{key_prefix}_2s_mot", use_container_width=True):
+            os.makedirs("generated_videos", exist_ok=True)
+            tmp_img = os.path.join("generated_videos", f"pv_src_{cur_idx}.png")
+            tmp_mp4 = os.path.join("generated_videos", f"pv_2s_{cur_idx}_{int(time.time())}.mp4")
+            src_img.save(tmp_img)
+            with st.spinner("Rendering 2s motion test..."):
+                build_25d_parallax_clip(
+                    img_path=tmp_img,
+                    out_path=tmp_mp4,
+                    target_w=max(360, width // 2),
+                    target_h=max(360, height // 2),
+                    duration=2.0,
+                    motion_mode=sc_obj.get("motion", "Zoom In"),
+                    scene_idx=cur_idx,
+                    brightness=st.session_state.editor_brightness,
+                    contrast=st.session_state.editor_contrast,
+                    saturation=st.session_state.editor_saturation,
+                    blur_radius=st.session_state.editor_blur,
+                    video_fx=active_fx,
+                    bg_mode=st.session_state.bg_fit_mode,
+                    motion_strength=st.session_state.motion_strength_mode,
+                )
+                st.session_state.live_motion_preview_mp4 = tmp_mp4
+
+        if st.session_state.live_motion_preview_mp4 and os.path.exists(st.session_state.live_motion_preview_mp4):
+            st.video(st.session_state.live_motion_preview_mp4)
+
+        # Smart Creator Coach
+        score, tips = analyze_project_and_coach(
+            scenes=scenes,
+            scene_videos=st.session_state.scene_videos,
+            audio_files=st.session_state.audio_files,
+            bgm_preset_name=st.session_state.bgm_preset_name,
+            bgm_custom_path=st.session_state.bgm_audio_path,
+            bgm_duck_enabled=st.session_state.bgm_duck_enabled,
+            transition_name=st.session_state.transition_name,
+            hook_enabled=st.session_state.top_hook_enabled,
+            hook_text=st.session_state.top_hook_text,
+            subtitle_lang=st.session_state.subtitle_lang,
+        )
+        st.markdown(f"#### 🎯 Creator Coach Score: **{score}/100**")
+        for t_i, tip in enumerate(tips[:3]):
+            if tip["level"] == "success":
+                st.success(tip["msg"])
+            elif tip["level"] == "warning":
+                st.warning(tip["msg"])
+            else:
+                st.info(tip["msg"])
+            if tip.get("action") and st.button(tip["action_label"], key=f"{key_prefix}_coach_{t_i}", use_container_width=True):
+                if tip["action"] == "enable_hook":
+                    st.session_state.top_hook_enabled = True
+                elif tip["action"] == "enable_bgm":
+                    st.session_state.bgm_preset_name = "🎬 Dark Cinema Tension (Free Built-in)"
+                elif tip["action"] == "enable_duck":
+                    st.session_state.bgm_duck_enabled = True
+                elif tip["action"] == "enable_trans":
+                    st.session_state.transition_name = "Crossfade (Smooth Dissolve)"
+                st.rerun()
+
+
 def render_scene_script_editor(key_prefix: str):
     cast_names = [c["name"] for c in st.session_state.cast] or [DEFAULT_CAST[0]["name"]]
     batch = st.session_state.gen_batch_id
 
     col_a, col_b = st.columns([3, 1])
     with col_a:
-        st.caption(f"Editing **{len(st.session_state.scenes)}** scenes. Modify dialogue, visuals, motion, or SFX.")
+        st.caption(f"Editing **{len(st.session_state.scenes)}** scenes. Every edit updates the Live Preview immediately.")
     with col_b:
         if st.button("➕ Add Scene", key=f"{key_prefix}_add_sc", use_container_width=True):
             record_undo_step("Add Scene")
@@ -208,62 +345,90 @@ def render_scene_script_editor(key_prefix: str):
             st.rerun()
 
     for i, sc in enumerate(st.session_state.scenes):
-        with st.expander(f"Scene {i + 1} — 🗣️ {sc.get('speaker', cast_names[0])}", expanded=(i == 0)):
-            c1, c2 = st.columns(2)
-            with c1:
-                cur_sp = sc.get("speaker", cast_names[0])
-                sp_idx = cast_names.index(cur_sp) if cur_sp in cast_names else 0
-                sc["speaker"] = st.selectbox("Voice / Speaker", cast_names, index=sp_idx, key=f"{key_prefix}_spk_{batch}_{i}")
-                sc["narration"] = st.text_area("English Narration / Caption", value=sc.get("narration", ""), key=f"{key_prefix}_nar_{batch}_{i}", height=75)
-                sc["kannada_narration"] = st.text_area("Kannada Caption (Optional)", value=sc.get("kannada_narration", ""), key=f"{key_prefix}_kn_{batch}_{i}", height=68)
-            with c2:
-                sc["visual"] = st.text_area("AI Image / Scene Visual Prompt", value=sc.get("visual", ""), key=f"{key_prefix}_vis_{batch}_{i}", height=75)
-                m1, m2, m3 = st.columns(3)
-                with m1:
-                    cur_m = sc.get("motion", "Zoom In")
-                    sc["motion"] = st.selectbox("Motion", MOTION_CHOICES, index=MOTION_CHOICES.index(cur_m) if cur_m in MOTION_CHOICES else 0, key=f"{key_prefix}_mot_{batch}_{i}")
-                with m2:
-                    cur_fx = sc.get("suggested_fx", "None")
-                    sc["suggested_fx"] = st.selectbox("Filter/FX", VIDEO_FX_CHOICES, index=VIDEO_FX_CHOICES.index(cur_fx) if cur_fx in VIDEO_FX_CHOICES else 0, key=f"{key_prefix}_fx_{batch}_{i}")
-                with m3:
-                    sfx_keys = list(FREE_SFX_LIBRARY.keys())
-                    cur_sfx = sc.get("suggested_sfx", "None")
-                    sc["suggested_sfx"] = st.selectbox("Scene SFX", sfx_keys, index=sfx_keys.index(cur_sfx) if cur_sfx in sfx_keys else 0, key=f"{key_prefix}_sfx_{batch}_{i}")
+        with st.expander(f"Scene {i + 1} — 🗣️ {sc.get('speaker', cast_names[0])}", expanded=(i == st.session_state.preview_scene_idx)):
+            sc["narration"] = st.text_area("English Narration / Caption", value=sc.get("narration", ""), key=f"{key_prefix}_nar_{batch}_{i}", height=70)
+            sc["kannada_narration"] = st.text_area("Kannada Caption (Optional)", value=sc.get("kannada_narration", ""), key=f"{key_prefix}_kn_{batch}_{i}", height=60)
+            sc["visual"] = st.text_area("AI Visual / Graphics Prompt", value=sc.get("visual", ""), key=f"{key_prefix}_vis_{batch}_{i}", height=70)
+
+            new_mot = button_selector("Camera Motion", MOTION_CHOICES, sc.get("motion", "Zoom In"), f"{key_prefix}_mot_{batch}_{i}", cols=3)
+            if new_mot != sc.get("motion"):
+                sc["motion"] = new_mot
+                st.rerun()
+
+            new_fx = button_selector("Scene Filter / FX", VIDEO_FX_CHOICES, sc.get("suggested_fx", "None"), f"{key_prefix}_fx_{batch}_{i}", cols=4)
+            if new_fx != sc.get("suggested_fx"):
+                sc["suggested_fx"] = new_fx
+                st.rerun()
+
+            sfx_keys = list(FREE_SFX_LIBRARY.keys())
+            new_sfx = button_selector("Scene Sound Effect (SFX)", sfx_keys, sc.get("suggested_sfx", "None"), f"{key_prefix}_sfx_{batch}_{i}", cols=3)
+            if new_sfx != sc.get("suggested_sfx"):
+                sc["suggested_sfx"] = new_sfx
+                st.rerun()
+
+            if new_sfx != "None":
+                try:
+                    sp = resolve_sfx_path(new_sfx, idx=i)
+                    if sp and os.path.exists(sp):
+                        st.audio(sp)
+                except Exception:
+                    pass
 
 
 def render_visual_generation_and_timeline(key_prefix: str, width: int, height: int, keys: dict):
-    eng1, eng2, eng3 = st.columns(3)
-    with eng1:
-        img_engine = st.selectbox(
-            "Image Generator (Free)",
-            [
-                "Pollinations (Free No-Key)",
-                "Gemini Image (Best Consistency)",
-                "Hugging Face (FLUX.1-schnell)",
-                "Cloudflare Workers AI (FLUX)",
-            ],
-            key=f"{key_prefix}_img_eng",
-        )
-    with eng2:
-        vid_engine = st.selectbox(
-            "Motion Video Engine",
-            [
-                "Smooth 2.5D Cinema Motion (Instant Free)",
-                "Auto (Google Veo 2 -> HF Wan 2.1 -> 2.5D Motion)",
-                "Google Veo 2.0",
-                "Hugging Face Video (Wan 2.1 I2V)",
-            ],
-            key=f"{key_prefix}_vid_eng",
-        )
-    with eng3:
-        clip_sec = st.slider("Scene Duration (sec)", 2.5, 6.0, 4.0, 0.5, key=f"{key_prefix}_clip_sec")
+    st.markdown("#### 🎨 Pro Color Grading & Hook Banner (Updates Live Preview)")
+    cg1, cg2, cg3 = st.columns(3)
+    with cg1:
+        st.session_state.editor_brightness = st.slider("Brightness", 0.6, 1.5, st.session_state.editor_brightness, 0.02, key=f"{key_prefix}_br")
+        st.session_state.editor_contrast = st.slider("Contrast", 0.6, 1.6, st.session_state.editor_contrast, 0.02, key=f"{key_prefix}_ct")
+    with cg2:
+        st.session_state.editor_saturation = st.slider("Saturation", 0.5, 1.8, st.session_state.editor_saturation, 0.02, key=f"{key_prefix}_sat")
+        st.session_state.editor_sharpness = st.slider("Sharpness", 0.5, 2.0, st.session_state.editor_sharpness, 0.05, key=f"{key_prefix}_sh")
+    with cg3:
+        st.session_state.editor_blur = st.slider("Soft Blur", 0.0, 4.0, st.session_state.editor_blur, 0.2, key=f"{key_prefix}_bl")
+        st.session_state.top_hook_enabled = st.checkbox("Show Top Hook Banner", value=st.session_state.top_hook_enabled, key=f"{key_prefix}_hk_on")
 
-    st.session_state.motion_strength_mode = st.selectbox(
-        "Camera Motion Strength",
-        MOTION_INTENSITY_CHOICES,
-        index=MOTION_INTENSITY_CHOICES.index(st.session_state.motion_strength_mode),
-        key=f"{key_prefix}_mot_str",
-    )
+    if st.session_state.top_hook_enabled:
+        hk1, hk2 = st.columns([2, 1])
+        with hk1:
+            st.session_state.top_hook_text = st.text_input("Top Hook Banner Text", value=st.session_state.top_hook_text, key=f"{key_prefix}_hk_txt")
+        with hk2:
+            st.session_state.top_hook_highlights = st.text_input("Yellow Highlight Words", value=st.session_state.top_hook_highlights, key=f"{key_prefix}_hk_hi")
+
+    new_gfx = button_selector("Global Color Filter / FX", VIDEO_FX_CHOICES, st.session_state.editor_video_fx, f"{key_prefix}_gfx", cols=4)
+    if new_gfx != st.session_state.editor_video_fx:
+        st.session_state.editor_video_fx = new_gfx
+        st.rerun()
+
+    st.divider()
+    img_engines = [
+        "Pollinations (Free No-Key)",
+        "Gemini Image (Best Consistency)",
+        "Hugging Face (FLUX.1-schnell)",
+        "Cloudflare Workers AI (FLUX)",
+    ]
+    new_ie = button_selector("AI Image Generator Engine", img_engines, st.session_state.img_engine_choice, f"{key_prefix}_ie", cols=2)
+    if new_ie != st.session_state.img_engine_choice:
+        st.session_state.img_engine_choice = new_ie
+        st.rerun()
+
+    vid_engines = [
+        "Smooth 2.5D Cinema Motion (Instant Free)",
+        "Auto (Google Veo 2 -> HF Wan 2.1 -> 2.5D Motion)",
+        "Google Veo 2.0",
+        "Hugging Face Video (Wan 2.1 I2V)",
+    ]
+    new_ve = button_selector("AI Motion Video Engine", vid_engines, st.session_state.vid_engine_choice, f"{key_prefix}_ve", cols=2)
+    if new_ve != st.session_state.vid_engine_choice:
+        st.session_state.vid_engine_choice = new_ve
+        st.rerun()
+
+    new_ms = button_selector("Camera Motion Strength", MOTION_INTENSITY_CHOICES, st.session_state.motion_strength_mode, f"{key_prefix}_ms", cols=3)
+    if new_ms != st.session_state.motion_strength_mode:
+        st.session_state.motion_strength_mode = new_ms
+        st.rerun()
+
+    clip_sec = st.slider("Default Clip Duration (sec)", 2.5, 6.0, 4.0, 0.5, key=f"{key_prefix}_clip_sec")
 
     if st.button("🚀 Generate AI Visuals & Motion Clips for All Scenes", type="primary", key=f"{key_prefix}_gen_vids", use_container_width=True):
         record_undo_step("Generate Scene Clips")
@@ -280,12 +445,12 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
             speaker_name = sc.get("speaker", "")
             char_obj = cast_lookup.get(speaker_name, st.session_state.cast[0])
             char_ref = char_obj.get("ref_photo", "")
-            status.info(f"Scene {idx + 1}/{len(st.session_state.scenes)}: Creating graphics & motion video...")
+            status.info(f"Scene {idx + 1}/{len(st.session_state.scenes)}: Generating graphics & motion video...")
             full_prompt = f"{style_desc}. {sc.get('visual', '')}"
 
             kf_path = os.path.join("generated_keyframes", f"kf_{idx}_{int(time.time())}.png")
-            pil_kf, img_src, _ = generate_ai_keyframe(
-                engine_choice=img_engine,
+            pil_kf, _, _ = generate_ai_keyframe(
+                engine_choice=st.session_state.img_engine_choice,
                 cf_account_id=keys["cf_account_id"],
                 cf_api_token=keys["cf_api_token"],
                 hf_token=keys["hf_token"],
@@ -301,9 +466,9 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
 
             vid_out = os.path.join("generated_videos", f"scene_{idx}_{int(time.time())}.mp4")
             gen_mp4 = None
-            if "Smooth 2.5D" not in vid_engine:
+            if "Smooth 2.5D" not in st.session_state.vid_engine_choice:
                 gen_mp4, _, _ = generate_true_ai_video_clip(
-                    video_engine=vid_engine,
+                    video_engine=st.session_state.vid_engine_choice,
                     hf_token=keys["hf_token"],
                     gemini_key=keys["gemini_key"],
                     fal_key=keys["fal_key"],
@@ -329,6 +494,7 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
                     brightness=st.session_state.editor_brightness,
                     contrast=st.session_state.editor_contrast,
                     saturation=st.session_state.editor_saturation,
+                    blur_radius=st.session_state.editor_blur,
                     video_fx=sc.get("suggested_fx", st.session_state.editor_video_fx),
                     bg_mode=st.session_state.bg_fit_mode,
                     motion_strength=st.session_state.motion_strength_mode,
@@ -340,9 +506,10 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
         st.session_state.images = new_images
         st.session_state.scene_videos = new_videos
         status.success(f"Ready! Generated {len(new_videos)} motion clips.")
+        st.rerun()
 
-    # Quick import from URL or Gallery
-    with st.expander("➕ Insert Extra Video Clip (YouTube / Social URL / Gallery Upload)", expanded=False):
+    # Insert Extra Video / Photo
+    with st.expander("➕ Insert Social Video / Gallery Media into Timeline", expanded=False):
         ic1, ic2 = st.columns(2)
         with ic1:
             extra_url = st.text_input("Social / YouTube / MP4 URL", key=f"{key_prefix}_extra_url", placeholder="https://youtube.com/shorts/...")
@@ -374,9 +541,8 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
                         st.session_state.scene_videos.append(vp)
                 st.success("Added media to timeline!")
 
-    # Timeline preview, trim, reorder
     if st.session_state.scene_videos:
-        st.markdown("#### 🎞️ Video Timeline (Preview, Trim & Reorder)")
+        st.markdown("#### 🎞️ Clip Timeline Editor (Preview, Trim, Duplicate & Reorder)")
         for idx, vp in enumerate(list(st.session_state.scene_videos)):
             if not os.path.exists(vp):
                 continue
@@ -393,7 +559,7 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
                     if sc_ref is not None:
                         sc_ref["trim_start"] = t_s
                         sc_ref["trim_end"] = t_e
-                    b1, b2, b3 = st.columns(3)
+                    b1, b2, b3, b4 = st.columns(4)
                     with b1:
                         if st.button("⬆️ Up", key=f"{key_prefix}_up_{idx}", disabled=(idx == 0), use_container_width=True):
                             st.session_state.scene_videos[idx - 1], st.session_state.scene_videos[idx] = st.session_state.scene_videos[idx], st.session_state.scene_videos[idx - 1]
@@ -403,33 +569,40 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
                             st.session_state.scene_videos[idx + 1], st.session_state.scene_videos[idx] = st.session_state.scene_videos[idx], st.session_state.scene_videos[idx + 1]
                             st.rerun()
                     with b3:
-                        if st.button("🗑️ Delete", key=f"{key_prefix}_del_{idx}", use_container_width=True):
+                        if st.button("📄 Copy", key=f"{key_prefix}_dup_{idx}", use_container_width=True):
+                            st.session_state.scene_videos.insert(idx + 1, vp)
+                            st.rerun()
+                    with b4:
+                        if st.button("🗑️ Del", key=f"{key_prefix}_del_{idx}", use_container_width=True):
                             st.session_state.scene_videos.pop(idx)
                             st.rerun()
 
 
 def render_audio_mixer_and_captions(key_prefix: str):
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.session_state.subtitle_lang = st.selectbox("Voice & Subtitle Language", ["English", "Kannada", "None"], index=["English", "Kannada", "None"].index(st.session_state.subtitle_lang), key=f"{key_prefix}_lang")
-    with c2:
-        st.session_state.subtitle_position = st.selectbox("Subtitle Position", SUBTITLE_POSITIONS, index=SUBTITLE_POSITIONS.index(st.session_state.subtitle_position), key=f"{key_prefix}_sub_pos")
-    with c3:
-        st.session_state.subtitle_scale = st.slider("Subtitle Size", 0.6, 1.3, st.session_state.subtitle_scale, 0.05, key=f"{key_prefix}_sub_sc")
+    new_lang = button_selector("Voice & Subtitle Language", ["English", "Kannada", "None"], st.session_state.subtitle_lang, f"{key_prefix}_lang", cols=3)
+    if new_lang != st.session_state.subtitle_lang:
+        st.session_state.subtitle_lang = new_lang
+        st.rerun()
 
-    voice_override = st.selectbox(
-        "Faceless Voiceover Style",
-        list(TTS_VOICES.keys()),
-        index=0,
-        key=f"{key_prefix}_vo_style",
-    )
+    new_pos = button_selector("Subtitle Position", SUBTITLE_POSITIONS, st.session_state.subtitle_position, f"{key_prefix}_spos", cols=3)
+    if new_pos != st.session_state.subtitle_position:
+        st.session_state.subtitle_position = new_pos
+        st.rerun()
+
+    st.session_state.subtitle_scale = st.slider("Subtitle Text Size", 0.6, 1.3, st.session_state.subtitle_scale, 0.05, key=f"{key_prefix}_sub_sc")
+
+    voice_short = {k: k.replace("English ", "EN ").replace("Kannada ", "KN ").replace("Hindi ", "HI ") for k in TTS_VOICES.keys()}
+    new_vo = button_selector("Faceless AI Voice Style", list(TTS_VOICES.keys()), st.session_state.voice_style_label, f"{key_prefix}_vo_btn", cols=2, short_labels=voice_short)
+    if new_vo != st.session_state.voice_style_label:
+        st.session_state.voice_style_label = new_vo
+        st.rerun()
 
     if st.button("🎙️ Generate Free AI Voiceover (Edge-TTS)", type="primary", key=f"{key_prefix}_gen_vo", use_container_width=True):
         os.makedirs("generated_audio", exist_ok=True)
         aud_paths = []
-        v_code = TTS_VOICES.get(voice_override, "en-US-ChristopherNeural")
+        v_code = TTS_VOICES.get(st.session_state.voice_style_label, "en-US-ChristopherNeural")
         if st.session_state.subtitle_lang == "Kannada":
-            v_code = "kn-IN-SapnaNeural" if "Female" in voice_override else "kn-IN-GaganNeural"
+            v_code = "kn-IN-SapnaNeural" if "Female" in st.session_state.voice_style_label else "kn-IN-GaganNeural"
         with st.spinner("Generating neural voiceover..."):
             for idx, sc in enumerate(st.session_state.scenes):
                 spoken = sc.get("kannada_narration") if (st.session_state.subtitle_lang == "Kannada" and sc.get("kannada_narration")) else sc.get("narration", f"Scene {idx + 1}")
@@ -447,40 +620,40 @@ def render_audio_mixer_and_captions(key_prefix: str):
                     st.audio(ap)
 
     st.divider()
+    bgm_keys = list(FREE_BGM_PRESETS.keys())
+    new_bgm = button_selector("Free Background Music (Click to Select & Preview)", bgm_keys, st.session_state.bgm_preset_name, f"{key_prefix}_bgm_btn", cols=2)
+    if new_bgm != st.session_state.bgm_preset_name:
+        st.session_state.bgm_preset_name = new_bgm
+        st.rerun()
+
+    if st.session_state.bgm_preset_name != "None":
+        preview_p = resolve_bgm_path(st.session_state.bgm_preset_name, total_dur=8.0)
+        if preview_p and os.path.exists(preview_p):
+            st.audio(preview_p)
+
+    up_bgm = st.file_uploader("Or Upload Custom Music / Audio (MP3 / WAV / M4A)", type=["mp3", "wav", "m4a"], key=f"{key_prefix}_up_bgm")
+    if up_bgm:
+        os.makedirs("uploaded_studio_media", exist_ok=True)
+        bp = os.path.join("uploaded_studio_media", f"bgm_{int(time.time())}.mp3")
+        with open(bp, "wb") as f:
+            f.write(up_bgm.getbuffer())
+        st.session_state.bgm_audio_path = bp
+        st.success("Custom BGM loaded!")
+
     m1, m2 = st.columns(2)
     with m1:
-        bgm_keys = list(FREE_BGM_PRESETS.keys())
-        cur_bgm = st.session_state.bgm_preset_name if st.session_state.bgm_preset_name in bgm_keys else bgm_keys[0]
-        st.session_state.bgm_preset_name = st.selectbox("Free Built-In Background Music", bgm_keys, index=bgm_keys.index(cur_bgm), key=f"{key_prefix}_bgm_pre")
-        if st.session_state.bgm_preset_name != "None":
-            preview_p = resolve_bgm_path(st.session_state.bgm_preset_name, total_dur=8.0)
-            if preview_p and os.path.exists(preview_p):
-                st.audio(preview_p)
-        up_bgm = st.file_uploader("Or Upload Custom Music / Audio (MP3 / WAV / M4A)", type=["mp3", "wav", "m4a"], key=f"{key_prefix}_up_bgm")
-        if up_bgm:
-            os.makedirs("uploaded_studio_media", exist_ok=True)
-            bp = os.path.join("uploaded_studio_media", f"bgm_{int(time.time())}.mp3")
-            with open(bp, "wb") as f:
-                f.write(up_bgm.getbuffer())
-            st.session_state.bgm_audio_path = bp
-            st.success("Custom BGM loaded!")
-    with m2:
         st.session_state.voice_volume = st.slider("Voiceover Volume", 0.2, 1.5, st.session_state.voice_volume, 0.05, key=f"{key_prefix}_vo_vol")
         st.session_state.bgm_volume = st.slider("BGM Base Volume", 0.0, 0.6, st.session_state.bgm_volume, 0.02, key=f"{key_prefix}_bgm_vol")
+    with m2:
         st.session_state.bgm_duck_enabled = st.checkbox("Auto-Lower BGM During Speech (Ducking)", value=st.session_state.bgm_duck_enabled, key=f"{key_prefix}_duck")
         st.session_state.bgm_duck_volume = st.slider("Ducked BGM Volume", 0.0, 0.25, st.session_state.bgm_duck_volume, 0.01, key=f"{key_prefix}_duck_vol")
         st.session_state.sfx_volume = st.slider("Sound Effects (SFX) Volume", 0.0, 1.0, st.session_state.sfx_volume, 0.05, key=f"{key_prefix}_sfx_vol")
 
-    t1, t2 = st.columns(2)
-    with t1:
-        st.session_state.transition_name = st.selectbox(
-            "Scene Transition Effect",
-            TRANSITION_CHOICES,
-            index=TRANSITION_CHOICES.index(st.session_state.transition_name) if st.session_state.transition_name in TRANSITION_CHOICES else 0,
-            key=f"{key_prefix}_trans",
-        )
-    with t2:
-        st.session_state.transition_dur = st.slider("Transition Duration (sec)", 0.2, 0.8, st.session_state.transition_dur, 0.05, key=f"{key_prefix}_trans_d")
+    new_trans = button_selector("Scene Transition Effect", TRANSITION_CHOICES, st.session_state.transition_name, f"{key_prefix}_tr_btn", cols=3)
+    if new_trans != st.session_state.transition_name:
+        st.session_state.transition_name = new_trans
+        st.rerun()
+    st.session_state.transition_dur = st.slider("Transition Duration (sec)", 0.2, 0.8, st.session_state.transition_dur, 0.05, key=f"{key_prefix}_trans_d")
 
 
 def render_final_export_panel(key_prefix: str, width: int, height: int, out_prefix: str):

@@ -81,6 +81,8 @@ VIDEO_FX_CHOICES = [
     "Warm Golden",
     "Cool Noir",
     "Vibrant Pop",
+    "Film Grain",
+    "Neon Cyber",
     "Zoom Punch",
     "Shake",
     "Flash White",
@@ -88,7 +90,7 @@ VIDEO_FX_CHOICES = [
     "Vintage Sepia",
 ]
 
-MOTION_CHOICES = ["Auto Alternate", "Zoom In", "Zoom Out", "Pan Right", "Pan Left"]
+MOTION_CHOICES = ["Auto Alternate", "Zoom In", "Zoom Out", "Pan Right", "Pan Left", "Ken Burns Orbit"]
 MOTION_INTENSITY_CHOICES = ["Strong & Smooth (Recommended)", "Dramatic Sweeping", "Subtle"]
 TRANSITION_CHOICES = [
     "Crossfade (Smooth Dissolve)",
@@ -96,6 +98,7 @@ TRANSITION_CHOICES = [
     "Slide Left",
     "Slide Right",
     "Zoom Transition",
+    "Wipe Up",
     "None (Hard Cut)",
 ]
 SUBTITLE_POSITIONS = ["Bottom", "Center", "Top"]
@@ -611,7 +614,7 @@ def ensure_exact_size(pil_img, target_w, target_h, bg_mode="Crop Fill"):
     return resized.crop((left, top, left + target_w, top + target_h))
 
 
-def apply_pil_effects(pil_img, brightness=1.0, contrast=1.0, saturation=1.0, blur_radius=0.0, video_fx="None"):
+def apply_pil_effects(pil_img, brightness=1.0, contrast=1.0, saturation=1.0, blur_radius=0.0, video_fx="None", sharpness=1.0):
     out = pil_img.convert("RGB")
     if abs(brightness - 1.0) > 0.01:
         out = ImageEnhance.Brightness(out).enhance(brightness)
@@ -619,6 +622,8 @@ def apply_pil_effects(pil_img, brightness=1.0, contrast=1.0, saturation=1.0, blu
         out = ImageEnhance.Contrast(out).enhance(contrast)
     if abs(saturation - 1.0) > 0.01:
         out = ImageEnhance.Color(out).enhance(saturation)
+    if abs(sharpness - 1.0) > 0.01:
+        out = ImageEnhance.Sharpness(out).enhance(sharpness)
     if blur_radius > 0.1:
         out = out.filter(ImageFilter.GaussianBlur(radius=blur_radius))
 
@@ -643,6 +648,18 @@ def apply_pil_effects(pil_img, brightness=1.0, contrast=1.0, saturation=1.0, blu
     elif video_fx == "Vibrant Pop":
         out = ImageEnhance.Color(out).enhance(1.35)
         out = ImageEnhance.Contrast(out).enhance(1.15)
+    elif video_fx == "Film Grain":
+        arr = np.asarray(out, dtype=np.float32)
+        rng = np.random.default_rng(int(arr[0, 0, 0]) + 7)
+        noise = rng.normal(0.0, 9.5, size=arr.shape[:2])[..., None]
+        out = Image.fromarray(np.clip(arr + noise, 0, 255).astype(np.uint8))
+    elif video_fx == "Neon Cyber":
+        out = ImageEnhance.Contrast(out).enhance(1.22)
+        arr = np.asarray(out, dtype=np.float32)
+        arr[..., 0] = np.clip(arr[..., 0] * 1.08, 0, 255)
+        arr[..., 1] = np.clip(arr[..., 1] * 0.94, 0, 255)
+        arr[..., 2] = np.clip(arr[..., 2] * 1.24, 0, 255)
+        out = Image.fromarray(arr.astype(np.uint8))
     elif video_fx == "Cinematic Vignette":
         arr = np.asarray(out, dtype=np.float32)
         h, w = arr.shape[:2]
@@ -1159,6 +1176,14 @@ def concatenate_with_transitions(clips: list, transition_name: str, trans_dur: f
                 out[:, shift:] = f_a[:, : w - shift]
             if shift > 0:
                 out[:, :shift] = f_b[:, w - shift :]
+            return out
+        if "Wipe Up" in transition_name:
+            shift = int(round(h * u_smooth))
+            out = np.zeros_like(f_a)
+            if h - shift > 0:
+                out[: h - shift, :] = f_a[shift:, :]
+            if shift > 0:
+                out[h - shift :, :] = f_b[:shift, :]
             return out
         if "Zoom" in transition_name:
             scale = 1.0 + 0.18 * u_smooth
@@ -1727,3 +1752,246 @@ Return ONLY a JSON array of 4 short, high-impact suggestions (no markdown fences
         {"type": "Sharp Dialogue", "idea": f"Add a turning-point line that raises the stakes in this {genre} {mode.lower()}."},
     ]
     return fallback, None
+
+
+# --- LIVE REAL-TIME PREVIEW RENDERER ---
+def extract_preview_source_image(
+    scene_idx: int,
+    images: list,
+    scene_videos: list,
+    gallery_images: list,
+    scenes: list,
+    target_w: int,
+    target_h: int,
+) -> Image.Image:
+    """Gets the best available frame for the selected scene for instant live preview."""
+    if scene_idx < len(images) and os.path.exists(images[scene_idx]):
+        with Image.open(images[scene_idx]) as im:
+            return im.convert("RGB")
+    if scene_idx < len(gallery_images) and os.path.exists(gallery_images[scene_idx]):
+        with Image.open(gallery_images[scene_idx]) as im:
+            return im.convert("RGB")
+    if scene_idx < len(scene_videos) and os.path.exists(scene_videos[scene_idx]):
+        vc = None
+        try:
+            vc = VideoFileClip(scene_videos[scene_idx])
+            t_sample = min(1.0, max(0.0, float(vc.duration or 1.0) * 0.3))
+            arr = vc.get_frame(t_sample)
+            return Image.fromarray(arr).convert("RGB")
+        except Exception:
+            pass
+        finally:
+            if vc is not None:
+                try:
+                    vc.close()
+                except Exception:
+                    pass
+    prompt = scenes[scene_idx].get("visual", "Cinema Scene") if scene_idx < len(scenes) else "Cinema Studio"
+    return build_procedural_cinema_card(prompt, target_w, target_h, seed=42 + scene_idx * 17)
+
+
+def render_live_preview_frame(
+    base_pil: Image.Image,
+    target_w: int,
+    target_h: int,
+    bg_fit_mode: str,
+    brightness: float,
+    contrast: float,
+    saturation: float,
+    sharpness: float,
+    blur_radius: float,
+    video_fx: str,
+    subtitle_text: str,
+    subtitle_lang: str,
+    subtitle_position: str,
+    subtitle_scale: float,
+    hook_enabled: bool,
+    hook_text: str,
+    hook_highlights: str,
+) -> Image.Image:
+    """Renders an instant live preview frame reflecting every visual & caption edit."""
+    pw = max(360, int(target_w * 0.5))
+    ph = max(360, int(target_h * 0.5))
+    pil = ensure_exact_size(base_pil, pw, ph, bg_mode=bg_fit_mode)
+    pil = apply_pil_effects(
+        pil,
+        brightness=brightness,
+        contrast=contrast,
+        saturation=saturation,
+        blur_radius=blur_radius,
+        video_fx=video_fx,
+        sharpness=sharpness,
+    )
+    pil = render_cinema_captions_and_hook(
+        frame_pil=pil,
+        subtitle_text=subtitle_text,
+        target_w=pw,
+        target_h=ph,
+        lang=subtitle_lang,
+        position=subtitle_position,
+        scale=subtitle_scale,
+        hook_enabled=hook_enabled,
+        hook_text=hook_text,
+        hook_highlights=hook_highlights,
+    )
+    return pil
+
+
+# --- PERSISTENT GENRE-BASED STORY, NOVEL & SCRIPT LIBRARY ---
+STORIES_ROOT_DIR = "saved_stories"
+
+
+def _slugify_name(text: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch in (" ", "-", "_") else "_" for ch in (text or "untitled"))
+    return "_".join(cleaned.strip().lower().split())[:60] or "untitled"
+
+
+def save_story_to_genre_library(title: str, chapters: list) -> str:
+    """Saves a story/novel/script into saved_stories/<primary_genre>/<story_slug>.json."""
+    primary_genre = (chapters[0].get("genre") if chapters else None) or "Thriller / Suspense"
+    genre_folder = os.path.join(STORIES_ROOT_DIR, _slugify_name(primary_genre))
+    os.makedirs(genre_folder, exist_ok=True)
+    file_path = os.path.join(genre_folder, f"{_slugify_name(title)}.json")
+    payload = {
+        "title": title or "Untitled Story",
+        "primary_genre": primary_genre,
+        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "chapters": chapters,
+    }
+    with open(file_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    return file_path
+
+
+def list_saved_stories_by_genre(genre_filter: str = "All") -> list:
+    """Lists all saved stories organized by genre folder."""
+    if not os.path.exists(STORIES_ROOT_DIR):
+        return []
+    entries = []
+    target_slug = _slugify_name(genre_filter) if genre_filter != "All" else None
+    for root, _, files in os.walk(STORIES_ROOT_DIR):
+        folder_name = os.path.basename(root)
+        if target_slug and folder_name != target_slug:
+            continue
+        for fn in sorted(files):
+            if fn.endswith(".json"):
+                fp = os.path.join(root, fn)
+                try:
+                    with open(fp, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    entries.append({
+                        "path": fp,
+                        "title": data.get("title", fn),
+                        "genre": data.get("primary_genre", folder_name),
+                        "updated_at": data.get("updated_at", ""),
+                        "chapter_count": len(data.get("chapters", [])),
+                        "word_count": sum(len((c.get("content") or "").split()) for c in data.get("chapters", [])),
+                    })
+                except Exception:
+                    pass
+    return sorted(entries, key=lambda x: x.get("updated_at", ""), reverse=True)
+
+
+def load_story_from_library(file_path: str) -> dict:
+    with open(file_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def delete_story_from_library(file_path: str) -> bool:
+    if os.path.exists(file_path):
+        os.remove(file_path)
+        return True
+    return False
+
+
+# --- SMART CREATOR COACH & IMPROVISATION ADVISOR ---
+def analyze_project_and_coach(
+    scenes: list,
+    scene_videos: list,
+    audio_files: list,
+    bgm_preset_name: str,
+    bgm_custom_path: str,
+    bgm_duck_enabled: bool,
+    transition_name: str,
+    hook_enabled: bool,
+    hook_text: str,
+    subtitle_lang: str,
+) -> tuple:
+    """Returns (score_0_to_100, list_of_actionable_tips)."""
+    score = 100
+    tips = []
+
+    if not hook_enabled or not (hook_text or "").strip():
+        score -= 15
+        tips.append({
+            "level": "warning",
+            "msg": "Top Hook Banner is off. Viral reels retain 2x more viewers with a bold 4–7 word hook in the first 2 seconds.",
+            "action": "enable_hook",
+            "action_label": "⚡ Turn On Hook Banner",
+        })
+    elif len(hook_text.split()) > 9:
+        score -= 8
+        tips.append({
+            "level": "info",
+            "msg": f"Your hook has {len(hook_text.split())} words. Shorten to 5–7 punchy words for mobile screens.",
+            "action": None,
+        })
+
+    if len(scenes) < 3:
+        score -= 10
+        tips.append({
+            "level": "info",
+            "msg": "Add at least 3 scenes so your story has a clear Hook → Twist → Payoff arc.",
+            "action": None,
+        })
+
+    if not scene_videos:
+        score -= 20
+        tips.append({
+            "level": "warning",
+            "msg": "No video clips in timeline yet. Click 'Generate AI Visuals & Motion Clips' or upload gallery media.",
+            "action": None,
+        })
+
+    if not audio_files and subtitle_lang != "None":
+        score -= 15
+        tips.append({
+            "level": "warning",
+            "msg": "Voiceover not generated yet. Faceless channels perform best with crisp neural voiceover + captions.",
+            "action": None,
+        })
+
+    if bgm_preset_name == "None" and not bgm_custom_path:
+        score -= 10
+        tips.append({
+            "level": "info",
+            "msg": "No Background Music selected. Adding subtle tension or lo-fi BGM boosts watch time.",
+            "action": "enable_bgm",
+            "action_label": "🎵 Add Free Cinema BGM",
+        })
+    elif not bgm_duck_enabled:
+        score -= 5
+        tips.append({
+            "level": "info",
+            "msg": "Enable BGM Auto-Ducking so your music automatically lowers when the narrator speaks.",
+            "action": "enable_duck",
+            "action_label": "🎚️ Enable Auto-Ducking",
+        })
+
+    if "None" in transition_name:
+        score -= 5
+        tips.append({
+            "level": "info",
+            "msg": "Hard cuts can feel abrupt. Try 'Crossfade' or 'Zoom Transition' for smoother pacing.",
+            "action": "enable_trans",
+            "action_label": "✨ Set Smooth Crossfade",
+        })
+
+    if not tips:
+        tips.append({
+            "level": "success",
+            "msg": "Studio Check: 100/100! Hook, pacing, motion, voiceover, transitions, and ducked BGM are all dialed in.",
+            "action": None,
+        })
+
+    return max(20, score), tips

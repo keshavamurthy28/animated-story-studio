@@ -10,18 +10,23 @@ from studio_core import (
     resolve_sfx_path,
     search_social_media_ytdlp,
 )
-from studio_ui import init_studio_state, render_sidebar, render_studio_css
+from studio_ui import button_selector, init_studio_state, render_sidebar, render_studio_css
 
 init_studio_state()
 render_studio_css()
 width, height, keys = render_sidebar()
+
+if "hub_sfx_sel" not in st.session_state:
+    st.session_state.hub_sfx_sel = [k for k in FREE_SFX_LIBRARY.keys() if k != "None"][0]
+if "hub_bgm_sel" not in st.session_state:
+    st.session_state.hub_bgm_sel = [k for k in FREE_BGM_PRESETS.keys() if k != "None"][0]
 
 st.markdown(
     """
     <div class="studio-banner">
         <div class="studio-badge">100% FREE SOCIAL SEARCH • SFX • MUSIC</div>
         <h2 style="margin:0;">🔍 Free Social Media, SFX & Music Hub</h2>
-        <p style="margin:4px 0 0 0;color:#9da7b3;">Search YouTube/Shorts & social links for videos or audio, preview free sound effects & background music, and insert straight into your project.</p>
+        <p style="margin:4px 0 0 0;color:#9da7b3;">Search YouTube/Shorts & social links for videos or audio, preview free sound effects & background music with one-click buttons.</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -103,31 +108,45 @@ with tab_url:
                     st.error(f"Failed: {exc}")
 
 with tab_sfx:
-    st.markdown("#### Free Sound Effects Library (Preview & Assign)")
+    st.markdown("#### Free Sound Effects Library (Click Any Sound Button to Preview)")
     sfx_choices = [k for k in FREE_SFX_LIBRARY.keys() if k != "None"]
-    sel_sfx = st.selectbox("Select Sound Effect to Preview", sfx_choices, key="hub_sfx_sel")
-    if st.button("🔊 Preview Sound Effect", use_container_width=True):
-        try:
-            sp = resolve_sfx_path(sel_sfx, idx=99)
-            if sp and os.path.exists(sp):
-                st.audio(sp)
-        except Exception as exc:
-            st.error(f"Preview error: {exc}")
+    chosen_sfx = button_selector("Select Sound Effect", sfx_choices, st.session_state.hub_sfx_sel, "hub_sfx_btn", cols=3)
+    if chosen_sfx != st.session_state.hub_sfx_sel:
+        st.session_state.hub_sfx_sel = chosen_sfx
+        st.rerun()
+
+    try:
+        sp = resolve_sfx_path(st.session_state.hub_sfx_sel, idx=99)
+        if sp and os.path.exists(sp):
+            st.audio(sp)
+    except Exception as exc:
+        st.error(f"Preview error: {exc}")
 
     if st.session_state.scenes:
-        target_sc = st.number_input("Assign to Scene #", 1, len(st.session_state.scenes), 1, key="hub_sfx_sc")
+        sc_labels = [f"Scene {i + 1}" for i in range(len(st.session_state.scenes))]
+        if "hub_sfx_sc_lbl" not in st.session_state or st.session_state.hub_sfx_sc_lbl not in sc_labels:
+            st.session_state.hub_sfx_sc_lbl = sc_labels[0]
+        chosen_sc = button_selector("Assign to Scene", sc_labels, st.session_state.hub_sfx_sc_lbl, "hub_sfx_sc_btn", cols=4)
+        if chosen_sc != st.session_state.hub_sfx_sc_lbl:
+            st.session_state.hub_sfx_sc_lbl = chosen_sc
+            st.rerun()
         if st.button("✅ Apply SFX to Selected Scene", type="primary", use_container_width=True):
-            st.session_state.scenes[int(target_sc) - 1]["suggested_sfx"] = sel_sfx
-            st.success(f"Assigned `{sel_sfx}` to Scene {int(target_sc)}!")
+            sc_idx = sc_labels.index(st.session_state.hub_sfx_sc_lbl)
+            st.session_state.scenes[sc_idx]["suggested_sfx"] = st.session_state.hub_sfx_sel
+            st.success(f"Assigned `{st.session_state.hub_sfx_sel}` to {st.session_state.hub_sfx_sc_lbl}!")
 
 with tab_bgm:
-    st.markdown("#### Free Built-in Copyright-Free Background Music")
+    st.markdown("#### Free Built-in Copyright-Free Background Music (Click to Preview)")
     bgm_choices = [k for k in FREE_BGM_PRESETS.keys() if k != "None"]
-    sel_bgm = st.selectbox("Choose BGM Track", bgm_choices, key="hub_bgm_sel")
-    bp = resolve_bgm_path(sel_bgm, total_dur=10.0)
+    chosen_bgm = button_selector("Select Background Music", bgm_choices, st.session_state.hub_bgm_sel, "hub_bgm_btn", cols=2)
+    if chosen_bgm != st.session_state.hub_bgm_sel:
+        st.session_state.hub_bgm_sel = chosen_bgm
+        st.rerun()
+
+    bp = resolve_bgm_path(st.session_state.hub_bgm_sel, total_dur=10.0)
     if bp and os.path.exists(bp):
         st.audio(bp)
     if st.button("✅ Set as Active Studio Background Music", type="primary", use_container_width=True):
-        st.session_state.bgm_preset_name = sel_bgm
+        st.session_state.bgm_preset_name = st.session_state.hub_bgm_sel
         st.session_state.bgm_audio_path = ""
-        st.success(f"Active BGM set to `{sel_bgm}`!")
+        st.success(f"Active BGM set to `{st.session_state.hub_bgm_sel}`!")
