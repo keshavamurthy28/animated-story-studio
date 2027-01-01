@@ -1,228 +1,140 @@
-import os
-
 import streamlit as st
 
-from studio_core import (
-    STORIES_ROOT_DIR,
-    STORY_GENRES,
-    WRITING_MODES,
-    delete_story_from_library,
-    generate_ai_script,
-    generate_story_continuation,
-    generate_story_suggestions,
-    list_saved_stories_by_genre,
-    load_story_from_library,
-    save_story_to_genre_library,
+from studio_core import FACELESS_NICHES, generate_ai_script
+from studio_ui import (
+    button_selector,
+    init_studio_state,
+    record_undo_step,
+    render_audio_mixer_and_captions,
+    render_final_export_panel,
+    render_live_preview_panel,
+    render_scene_script_editor,
+    render_sidebar,
+    render_studio_css,
+    render_visual_generation_and_timeline,
 )
-from studio_ui import button_selector, init_studio_state, render_live_preview_panel, render_sidebar, render_studio_css
 
 init_studio_state()
 render_studio_css()
 width, height, keys = render_sidebar()
 
-if "novel_title" not in st.session_state:
-    st.session_state.novel_title = "The Silent Empire"
-if "novel_chapters" not in st.session_state:
-    st.session_state.novel_chapters = [
-        {
-            "title": "Chapter 1: The Midnight Call",
-            "genre": "Thriller / Suspense",
-            "mode": "Book / Novel Chapter",
-            "content": "The rain had not stopped since midnight. On the desk, a single unmarked envelope waited beside the cold coffee cup.",
-        }
-    ]
-if "novel_active_idx" not in st.session_state:
-    st.session_state.novel_active_idx = 0
-if "novel_suggestions" not in st.session_state:
-    st.session_state.novel_suggestions = []
-if "library_genre_filter" not in st.session_state:
-    st.session_state.library_genre_filter = "All"
+if "concept_niche_sel" not in st.session_state:
+    st.session_state.concept_niche_sel = FACELESS_NICHES[0]
+if "character_bible" not in st.session_state:
+    st.session_state.character_bible = (
+        "Calm protagonist in mid-30s, dark charcoal blazer, sharp jawline, subtle rim light, consistent face across shots."
+    )
+if "place_bible" not in st.session_state:
+    st.session_state.place_bible = (
+        "Ancient peepal tree courtyard at dusk, warm lantern glow, moody shadows, shallow depth of field."
+    )
+if "visual_style_lock" not in st.session_state:
+    st.session_state.visual_style_lock = (
+        "Expressive animated cinema, fluid character motion, volumetric lighting, no text, no watermarks."
+    )
 
 st.markdown(
     """
     <div class="studio-banner">
-        <div class="studio-badge">BOOK • NOVEL • MOVIE SCREENPLAY CO-WRITER</div>
-        <h2 style="margin:0;">📖 Story, Novel & Movie Script Writer</h2>
-        <p style="margin:4px 0 0 0;color:#9da7b3;">Write your book, novel, or movie script. Stories auto-save by genre in <code>saved_stories/&lt;genre&gt;/</code> so you can reopen and continue anytime.</p>
+        <div class="studio-badge">100% FREE • FACELESS CREATOR STUDIO</div>
+        <h2 style="margin:0;">✨ One-Liner Concept to Video Studio</h2>
+        <p style="margin:4px 0 0 0;color:#9da7b3;">Lock your character & place, type one line → preview live, generate clips, mix audio & export MP4.</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# --- SAVED STORIES LIBRARY BY GENRE ---
-with st.expander("📂 My Saved Stories Library (Browse by Genre & Open Saved Drafts)", expanded=False):
-    st.caption(f"All stories are saved in `{os.path.abspath(STORIES_ROOT_DIR)}` organized into subfolders by genre.")
-    filter_opts = ["All"] + list(STORY_GENRES.keys())
-    new_filter = button_selector("Filter Saved Stories by Genre", filter_opts, st.session_state.library_genre_filter, "lib_flt", cols=3)
-    if new_filter != st.session_state.library_genre_filter:
-        st.session_state.library_genre_filter = new_filter
-        st.rerun()
-
-    saved_list = list_saved_stories_by_genre(st.session_state.library_genre_filter)
-    if not saved_list:
-        st.info("No saved stories in this genre folder yet. Write below and click **💾 Save Story to Genre Folder**!")
-    else:
-        for s_i, item in enumerate(saved_list):
-            with st.container(border=True):
-                lc1, lc2, lc3 = st.columns([2.2, 0.9, 0.9])
-                with lc1:
-                    st.markdown(f"**{item['title']}** • `{item['genre']}`")
-                    st.caption(f"{item['chapter_count']} chapter(s) • {item['word_count']} words • Saved: {item['updated_at']} • `{item['path']}`")
-                with lc2:
-                    if st.button("📂 Open", key=f"open_st_{s_i}", type="primary", use_container_width=True):
-                        loaded = load_story_from_library(item["path"])
-                        st.session_state.novel_title = loaded.get("title", "Untitled")
-                        st.session_state.novel_chapters = loaded.get("chapters", st.session_state.novel_chapters)
-                        st.session_state.novel_active_idx = 0
-                        st.success(f"Opened `{st.session_state.novel_title}`!")
-                        st.rerun()
-                with lc3:
-                    if st.button("🗑️ Delete", key=f"del_st_{s_i}", use_container_width=True):
-                        delete_story_from_library(item["path"])
-                        st.rerun()
-
 main_col, preview_col = st.columns([1.65, 1.05])
 
 with main_col:
-    # --- PROJECT & CHAPTER CONTROLS ---
-    tc1, tc2, tc3 = st.columns([2.0, 1.1, 1.1])
-    with tc1:
-        st.session_state.novel_title = st.text_input("📚 Book / Movie Title", value=st.session_state.novel_title)
-    with tc2:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-        if st.button("💾 Save Story to Genre Folder", type="primary", use_container_width=True):
-            saved_path = save_story_to_genre_library(st.session_state.novel_title, st.session_state.novel_chapters)
-            st.success(f"Saved to `{saved_path}`!")
-    with tc3:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-        if st.button("➕ New Chapter / Scene", use_container_width=True):
-            cur_ch = st.session_state.novel_chapters[st.session_state.novel_active_idx]
-            st.session_state.novel_chapters.append({
-                "title": f"Chapter {len(st.session_state.novel_chapters) + 1}",
-                "genre": cur_ch["genre"],
-                "mode": cur_ch["mode"],
-                "content": "",
-            })
-            st.session_state.novel_active_idx = len(st.session_state.novel_chapters) - 1
-            save_story_to_genre_library(st.session_state.novel_title, st.session_state.novel_chapters)
-            st.rerun()
-
-    chap_opts = [f"Ch {i + 1}: {c['title'][:18]}" for i, c in enumerate(st.session_state.novel_chapters)]
-    cur_chap_lbl = chap_opts[min(st.session_state.novel_active_idx, len(chap_opts) - 1)]
-    chosen_chap = button_selector("Select Chapter / Scene", chap_opts, cur_chap_lbl, "nv_ch_btn", cols=3)
-    sel_idx = chap_opts.index(chosen_chap)
-    if sel_idx != st.session_state.novel_active_idx:
-        st.session_state.novel_active_idx = sel_idx
-        st.rerun()
-
-    active_ch = st.session_state.novel_chapters[sel_idx]
-    active_ch["title"] = st.text_input("Chapter / Scene Heading", value=active_ch["title"], key=f"ch_title_{sel_idx}")
-
-    new_genre = button_selector("Story Genre (Saves to Genre Folder & Tailors Ideas)", list(STORY_GENRES.keys()), active_ch["genre"], f"nv_gen_{sel_idx}", cols=3)
-    if new_genre != active_ch["genre"]:
-        active_ch["genre"] = new_genre
-        st.rerun()
-
-    new_mode = button_selector("Writing Format", WRITING_MODES, active_ch["mode"], f"nv_mode_{sel_idx}", cols=3)
-    if new_mode != active_ch["mode"]:
-        active_ch["mode"] = new_mode
-        st.rerun()
-
-    st.caption(f"Genre Tone: **{STORY_GENRES[active_ch['genre']]['tone']}**")
-
-    active_ch["content"] = st.text_area(
-        "✍️ Keep Writing Your Story Here",
-        value=active_ch["content"],
-        height=320,
-        placeholder="Write your thoughts, dialogue, or scene description here...",
-        key=f"ch_content_{sel_idx}",
+    st.markdown("### Step 1: Concept, Character & Place Bible")
+    one_liner = st.text_input(
+        "Your Single-Liner Idea",
+        value="A quiet person who stays calm under pressure always controls the room.",
+        placeholder="e.g., Why waking up at 5 AM changes your brain in 14 days...",
+        key="concept_one_liner",
     )
-    words = len((active_ch["content"] or "").split())
-    total_words = sum(len((c.get("content") or "").split()) for c in st.session_state.novel_chapters)
-    st.caption(f"Chapter words: **{words}** • Total manuscript words: **{total_words}** (~{max(1, words // 180)} min read)")
 
-    st.markdown("#### 🧠 Genre Co-Writer & Plot Builder")
-    dir_hint = st.text_input(
-        "Direction for what happens next (Optional)",
-        placeholder="e.g., Suddenly a stranger enters with a secret...",
-        key=f"ch_hint_{sel_idx}",
-    )
-    cw1, cw2 = st.columns(2)
-    with cw1:
-        if st.button("✨ Continue & Build Next Paragraph", type="primary", use_container_width=True):
-            with st.spinner(f"Writing next {active_ch['genre']} beat..."):
-                cont_text, note = generate_story_continuation(
-                    gemini_key=keys["gemini_key"],
-                    title=st.session_state.novel_title,
-                    genre=active_ch["genre"],
-                    mode=active_ch["mode"],
-                    draft_text=active_ch["content"],
-                    direction_hint=dir_hint,
-                )
-                if cont_text:
-                    sep = "\n\n" if active_ch["content"].strip() else ""
-                    active_ch["content"] = active_ch["content"].rstrip() + sep + cont_text
-                    save_story_to_genre_library(st.session_state.novel_title, st.session_state.novel_chapters)
-                    if note:
-                        st.toast(note)
-                    st.rerun()
-    with cw2:
-        if st.button("💡 Suggest Plot Twists & Next Ideas", use_container_width=True):
-            with st.spinner("Brainstorming genre twists..."):
-                sugs, _ = generate_story_suggestions(
-                    gemini_key=keys["gemini_key"],
-                    title=st.session_state.novel_title,
-                    genre=active_ch["genre"],
-                    mode=active_ch["mode"],
-                    draft_text=active_ch["content"],
-                )
-                st.session_state.novel_suggestions = sugs
+    with st.expander("🎭 Character & Place Consistency Bible (Used for All Scenes)", expanded=True):
+        cb1, cb2 = st.columns(2)
+        with cb1:
+            st.session_state.character_bible = st.text_area(
+                "Character Description (Face, Outfit, Motion)",
+                value=st.session_state.character_bible,
+                height=90,
+                key="p1_char_bible",
+            )
+        with cb2:
+            st.session_state.place_bible = st.text_area(
+                "Place / Background Description (Setting, Lighting)",
+                value=st.session_state.place_bible,
+                height=90,
+                key="p1_place_bible",
+            )
+        st.session_state.visual_style_lock = st.text_input(
+            "Style & Motion Lock (Camera / Quality Rules)",
+            value=st.session_state.visual_style_lock,
+            key="p1_style_lock",
+        )
 
-    if st.session_state.novel_suggestions:
-        for s_i, sug in enumerate(st.session_state.novel_suggestions):
-            with st.container(border=True):
-                st.markdown(f"**{sug.get('type', 'Idea')}**")
-                st.write(sug.get("idea", ""))
-                if st.button("➕ Insert into Draft", key=f"ins_sug_{sel_idx}_{s_i}", use_container_width=True):
-                    sep = "\n\n" if active_ch["content"].strip() else ""
-                    active_ch["content"] = active_ch["content"].rstrip() + sep + sug.get("idea", "")
-                    save_story_to_genre_library(st.session_state.novel_title, st.session_state.novel_chapters)
-                    st.rerun()
+    new_niche = button_selector("Faceless Channel Niche", FACELESS_NICHES, st.session_state.concept_niche_sel, "c_niche", cols=3)
+    if new_niche != st.session_state.concept_niche_sel:
+        st.session_state.concept_niche_sel = new_niche
+        st.rerun()
+
+    cur_scenes = st.session_state.get("scenes") or []
+    default_n = len(cur_scenes) if cur_scenes else 3
+    num_scenes = st.slider("Number of Scenes", 2, 8, max(2, min(8, default_n)), key="concept_num_sc")
+
+    if st.button("✨ Build Full Story & Scenes from One-Liner", type="primary", use_container_width=True):
+        record_undo_step("One-Liner Concept")
+        enriched_inspiration = (
+            f"MAIN CHARACTER: {st.session_state.character_bible.strip()}\n"
+            f"SETTING / PLACE: {st.session_state.place_bible.strip()}\n"
+            f"STYLE LOCK: {st.session_state.visual_style_lock.strip()}"
+        )
+        cast_payload = st.session_state.get("cast") or [st.session_state.character_bible.strip()]
+        with st.spinner("Expanding your single-liner into scenes, visuals, and dialogue..."):
+            scenes_out, note = generate_ai_script(
+                gemini_key=keys.get("gemini_key", ""),
+                story_cmd=one_liner,
+                num_scenes=int(num_scenes),
+                cast_list=cast_payload,
+                style_name=st.session_state.animation_style_name,
+                source_inspiration=enriched_inspiration,
+                niche=st.session_state.concept_niche_sel,
+            )
+            if scenes_out:
+                for idx, sc in enumerate(scenes_out):
+                    if isinstance(sc, dict):
+                        base_p = (sc.get("visual_prompt") or sc.get("prompt") or "").strip()
+                        sc["character_desc"] = st.session_state.character_bible.strip()
+                        sc["place_desc"] = st.session_state.place_bible.strip()
+                        sc["compiled_prompt"] = (
+                            f"{st.session_state.animation_style_name}. "
+                            f"Character: {st.session_state.character_bible.strip()}. "
+                            f"Location: {st.session_state.place_bible.strip()}. "
+                            f"Scene {idx + 1} action: {base_p}. "
+                            f"{st.session_state.visual_style_lock.strip()}"
+                        ).strip()
+                st.session_state.scenes = scenes_out
+                st.session_state.gen_batch_id = st.session_state.get("gen_batch_id", 0) + 1
+                st.session_state.top_hook_text = one_liner.upper()[:56]
+                st.success(f"Created {len(scenes_out)} scenes with locked Character & Place! ({note or 'Gemini AI'})")
+                st.rerun()
 
     st.divider()
-    ex_c1, ex_c2 = st.columns(2)
-    with ex_c1:
-        full_manuscript = f"# {st.session_state.novel_title}\n\n"
-        for ch in st.session_state.novel_chapters:
-            full_manuscript += f"## {ch['title']} [{ch['genre']} | {ch['mode']}]\n\n{ch['content']}\n\n---\n\n"
-        st.download_button(
-            "⬇️ Download Full Book / Movie Script (.md)",
-            data=full_manuscript.encode("utf-8"),
-            file_name=f"{st.session_state.novel_title.replace(' ', '_')}_Manuscript.md",
-            mime="text/markdown",
-            use_container_width=True,
-        )
-    with ex_c2:
-        if st.button("🎬 Turn Chapter into Video Scenes", use_container_width=True):
-            if not active_ch["content"].strip():
-                st.warning("Write at least a few lines in this chapter first.")
-            else:
-                with st.spinner("Converting chapter into animated scenes..."):
-                    scenes_out, _ = generate_ai_script(
-                        gemini_key=keys["gemini_key"],
-                        story_cmd=f"Adapt this {active_ch['genre']} chapter into a dramatic visual video",
-                        num_scenes=4,
-                        cast_list=st.session_state.cast,
-                        style_name=st.session_state.animation_style_name,
-                        source_inspiration=active_ch["content"],
-                        niche=active_ch["genre"],
-                    )
-                    if scenes_out:
-                        st.session_state.scenes = scenes_out
-                        st.session_state.gen_batch_id += 1
-                        st.session_state.top_hook_text = active_ch["title"].upper()[:56]
-                        st.success("Converted! Live preview updated on the right, or open Page 1 to render MP4.")
-                        st.rerun()
+    st.markdown("### Step 2: Modify Script, Color Grade & Edit Video Clips")
+    render_scene_script_editor("concept")
+    render_visual_generation_and_timeline("concept", width, height, keys)
+
+    st.divider()
+    st.markdown("### Step 3: Voiceover, Sound Effects, Music Mix & Transitions")
+    render_audio_mixer_and_captions("concept")
+
+    st.divider()
+    st.markdown("### Step 4: Render & Download Final Video")
+    render_final_export_panel("concept", width, height, out_prefix="Concept_Reel")
 
 with preview_col:
-    render_live_preview_panel("novel", width, height)
+    render_live_preview_panel("concept", width, height)
