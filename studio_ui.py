@@ -23,6 +23,7 @@ from studio_core import (
     _get_secret,
     analyze_project_and_coach,
     build_25d_parallax_clip,
+    compile_scene_prompt,
     download_media_or_youtube,
     extract_preview_source_image,
     generate_ai_keyframe,
@@ -41,6 +42,7 @@ def init_studio_state():
         "scenes": copy.deepcopy(DEFAULT_SCENES),
         "images": [],
         "scene_videos": [],
+        "clip_engines": [],
         "audio_files": [],
         "gallery_images": [],
         "bgm_audio_path": "",
@@ -74,6 +76,9 @@ def init_studio_state():
         "lock_character_enabled": True,
         "use_same_face_all_scenes": False,
         "shared_face_cast_name": DEFAULT_CAST[0]["name"],
+        "character_bible": "Calm protagonist in dark tailored attire, consistent face & hair across scenes.",
+        "place_bible": "Moody cinematic interior with dramatic rim lighting and depth of field.",
+        "visual_style_lock": "Expressive animated cinema, fluid motion, no text, no watermarks.",
         "preview_scene_idx": 0,
         "live_motion_preview_mp4": "",
         "gen_batch_id": 0,
@@ -100,7 +105,6 @@ def record_undo_step(label: str = "Edit"):
 
 
 def button_selector(label: str, options: list, current_val: str, key_prefix: str, cols: int = 3, short_labels: dict = None) -> str:
-    """Renders a touch-friendly button grid selector instead of a dropdown."""
     if label:
         st.markdown(f"**{label}**")
     selected = current_val if current_val in options else options[0]
@@ -192,11 +196,11 @@ def render_sidebar():
 
         with st.expander("🔑 Optional Free AI Keys ($0)", expanded=False):
             st.caption("Works 100% free without keys. Add free keys for Gemini / Veo / Hugging Face.")
-            gemini_key = st.text_input("Gemini API Key (Free Tier)", value=_get_secret("GEMINI_API_KEY"), type="password")
-            hf_token = st.text_input("Hugging Face Token (Free)", value=_get_secret("HF_TOKEN"), type="password")
-            cf_account_id = st.text_input("Cloudflare Account ID", value=_get_secret("CF_ACCOUNT_ID"), type="password")
-            cf_api_token = st.text_input("Cloudflare API Token", value=_get_secret("CF_API_TOKEN"), type="password")
-            fal_key = st.text_input("fal.ai Key (Optional)", value=_get_secret("FAL_KEY"), type="password")
+            gemini_key = st.text_input("Gemini API Key (Free Tier)", value=_get_secret("GEMINI_API_KEY"), type="password", key="sb_gemini_key")
+            hf_token = st.text_input("Hugging Face Token (Free)", value=_get_secret("HF_TOKEN"), type="password", key="sb_hf_token")
+            cf_account_id = st.text_input("Cloudflare Account ID", value=_get_secret("CF_ACCOUNT_ID"), type="password", key="sb_cf_acc")
+            cf_api_token = st.text_input("Cloudflare API Token", value=_get_secret("CF_API_TOKEN"), type="password", key="sb_cf_tok")
+            fal_key = st.text_input("fal.ai Key (Optional)", value=_get_secret("FAL_KEY"), type="password", key="sb_fal_key")
 
     return width, height, {
         "gemini_key": gemini_key,
@@ -208,14 +212,12 @@ def render_sidebar():
 
 
 def render_live_preview_panel(key_prefix: str, width: int, height: int):
-    """Real-time live preview screen + 2s motion test + Creator Coach."""
     with st.container(border=True):
         st.markdown("### 📺 Live Real-Time Preview Screen")
         scenes = st.session_state.scenes or DEFAULT_SCENES
         num_sc = len(scenes)
         cur_idx = min(st.session_state.preview_scene_idx, max(0, num_sc - 1))
 
-        # Scene switcher buttons
         sc_opts = [f"Scene {i + 1}" for i in range(num_sc)]
         chosen_sc_label = button_selector("Preview Scene", sc_opts, f"Scene {cur_idx + 1}", f"{key_prefix}_pv_sc", cols=min(4, max(1, num_sc)))
         chosen_idx = sc_opts.index(chosen_sc_label)
@@ -286,7 +288,6 @@ def render_live_preview_panel(key_prefix: str, width: int, height: int):
         if st.session_state.live_motion_preview_mp4 and os.path.exists(st.session_state.live_motion_preview_mp4):
             st.video(st.session_state.live_motion_preview_mp4)
 
-        # Smart Creator Coach
         score, tips = analyze_project_and_coach(
             scenes=scenes,
             scene_videos=st.session_state.scene_videos,
@@ -349,6 +350,7 @@ def render_scene_script_editor(key_prefix: str):
             sc["narration"] = st.text_area("English Narration / Caption", value=sc.get("narration", ""), key=f"{key_prefix}_nar_{batch}_{i}", height=70)
             sc["kannada_narration"] = st.text_area("Kannada Caption (Optional)", value=sc.get("kannada_narration", ""), key=f"{key_prefix}_kn_{batch}_{i}", height=60)
             sc["visual"] = st.text_area("AI Visual / Graphics Prompt", value=sc.get("visual", ""), key=f"{key_prefix}_vis_{batch}_{i}", height=70)
+            sc["action_motion"] = st.text_input("Character / Camera Action", value=sc.get("action_motion", "Smooth cinematic motion"), key=f"{key_prefix}_act_{batch}_{i}")
 
             new_mot = button_selector("Camera Motion", MOTION_CHOICES, sc.get("motion", "Zoom In"), f"{key_prefix}_mot_{batch}_{i}", cols=3)
             if new_mot != sc.get("motion"):
@@ -437,19 +439,28 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
         style_desc = ANIMATION_STYLES[st.session_state.animation_style_name]
         cast_lookup = {c["name"]: c for c in st.session_state.cast}
 
-        new_images, new_videos = [], []
+        new_images, new_videos, engine_badges = [], [], []
+        warnings = []
         prog = st.progress(0.0)
         status = st.empty()
+        ts = int(time.time())
 
         for idx, sc in enumerate(st.session_state.scenes):
             speaker_name = sc.get("speaker", "")
             char_obj = cast_lookup.get(speaker_name, st.session_state.cast[0])
             char_ref = char_obj.get("ref_photo", "")
             status.info(f"Scene {idx + 1}/{len(st.session_state.scenes)}: Generating graphics & motion video...")
-            full_prompt = f"{style_desc}. {sc.get('visual', '')}"
 
-            kf_path = os.path.join("generated_keyframes", f"kf_{idx}_{int(time.time())}.png")
-            pil_kf, _, _ = generate_ai_keyframe(
+            full_prompt = compile_scene_prompt(
+                scene=sc,
+                style_desc=style_desc,
+                character_bible=st.session_state.get("character_bible", ""),
+                place_bible=st.session_state.get("place_bible", ""),
+                style_lock=st.session_state.get("visual_style_lock", ""),
+            )
+
+            kf_path = os.path.join("generated_keyframes", f"kf_{idx}_{ts}.png")
+            pil_kf, img_src, img_errs = generate_ai_keyframe(
                 engine_choice=st.session_state.img_engine_choice,
                 cf_account_id=keys["cf_account_id"],
                 cf_api_token=keys["cf_api_token"],
@@ -463,11 +474,13 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
             )
             pil_kf.save(kf_path)
             new_images.append(kf_path)
+            if "Offline Fallback" in img_src:
+                warnings.append(f"Scene {idx + 1} image fell back to offline card ({img_errs[-1] if img_errs else 'network/key'}).")
 
-            vid_out = os.path.join("generated_videos", f"scene_{idx}_{int(time.time())}.mp4")
-            gen_mp4 = None
+            vid_out = os.path.join("generated_videos", f"scene_{idx}_{ts}.mp4")
+            gen_mp4, vid_src, vid_errs = None, None, []
             if "Smooth 2.5D" not in st.session_state.vid_engine_choice:
-                gen_mp4, _, _ = generate_true_ai_video_clip(
+                gen_mp4, vid_src, vid_errs = generate_true_ai_video_clip(
                     video_engine=st.session_state.vid_engine_choice,
                     hf_token=keys["hf_token"],
                     gemini_key=keys["gemini_key"],
@@ -482,7 +495,10 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
 
             if gen_mp4 and os.path.exists(gen_mp4):
                 new_videos.append(gen_mp4)
+                engine_badges.append(f"{vid_src} + {img_src}")
             else:
+                if vid_errs:
+                    warnings.append(f"Scene {idx + 1} AI video fell back to 2.5D: {vid_errs[-1]}")
                 build_25d_parallax_clip(
                     img_path=kf_path,
                     out_path=vid_out,
@@ -498,17 +514,21 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
                     video_fx=sc.get("suggested_fx", st.session_state.editor_video_fx),
                     bg_mode=st.session_state.bg_fit_mode,
                     motion_strength=st.session_state.motion_strength_mode,
+                    bake_effects=True,
                 )
                 new_videos.append(vid_out)
+                engine_badges.append(f"2.5D Motion + {img_src}")
 
             prog.progress((idx + 1) / max(1, len(st.session_state.scenes)))
 
         st.session_state.images = new_images
         st.session_state.scene_videos = new_videos
+        st.session_state.clip_engines = engine_badges
         status.success(f"Ready! Generated {len(new_videos)} motion clips.")
+        for w_msg in warnings[:3]:
+            st.toast(w_msg)
         st.rerun()
 
-    # Insert Extra Video / Photo
     with st.expander("➕ Insert Social Video / Gallery Media into Timeline", expanded=False):
         ic1, ic2 = st.columns(2)
         with ic1:
@@ -543,10 +563,12 @@ def render_visual_generation_and_timeline(key_prefix: str, width: int, height: i
 
     if st.session_state.scene_videos:
         st.markdown("#### 🎞️ Clip Timeline Editor (Preview, Trim, Duplicate & Reorder)")
+        badges = st.session_state.get("clip_engines") or []
         for idx, vp in enumerate(list(st.session_state.scene_videos)):
             if not os.path.exists(vp):
                 continue
-            with st.expander(f"Clip {idx + 1} — `{os.path.basename(vp)}`", expanded=(idx == 0)):
+            badge = f" • `{badges[idx]}`" if idx < len(badges) else ""
+            with st.expander(f"Clip {idx + 1} — `{os.path.basename(vp)}`{badge}", expanded=(idx == 0)):
                 tc1, tc2 = st.columns([1.1, 1.9])
                 with tc1:
                     st.video(vp)
@@ -659,6 +681,7 @@ def render_audio_mixer_and_captions(key_prefix: str):
 def render_final_export_panel(key_prefix: str, width: int, height: int, out_prefix: str):
     vids = [p for p in st.session_state.scene_videos if os.path.exists(p)]
     st.caption(f"Ready to composite **{len(vids)}** video clip(s), transitions, captions, voiceover, SFX, and BGM.")
+    baked = "Smooth 2.5D" in st.session_state.get("vid_engine_choice", "")
     if st.button("🎬 Render Final Video MP4 for Social Media", type="primary", key=f"{key_prefix}_render", use_container_width=True):
         if not vids:
             st.error("Please generate or add at least 1 video clip first.")
@@ -692,6 +715,7 @@ def render_final_export_panel(key_prefix: str, width: int, height: int, out_pref
                     bgm_duck_enabled=st.session_state.bgm_duck_enabled,
                     bgm_duck_volume=st.session_state.bgm_duck_volume,
                     out_prefix=out_prefix,
+                    effects_already_baked=baked,
                 )
                 st.success("Your video is ready to post!")
                 st.video(final_mp4)
