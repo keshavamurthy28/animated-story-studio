@@ -32,13 +32,19 @@ if "gal_photo_fx" not in st.session_state:
     st.session_state.gal_photo_fx = "Cinematic Vignette"
 if "gal_sel_idx" not in st.session_state:
     st.session_state.gal_sel_idx = 0
+if "gal_motion_modes" not in st.session_state:
+    st.session_state.gal_motion_modes = {}
+if "character_bible" not in st.session_state:
+    st.session_state.character_bible = ""
+if "place_bible" not in st.session_state:
+    st.session_state.place_bible = ""
 
 st.markdown(
     """
     <div class="studio-banner">
         <div class="studio-badge">PERSONAL PHOTO & VIDEO STUDIO</div>
         <h2 style="margin:0;">🖼️ My Gallery Photo & Video Studio</h2>
-        <p style="margin:4px 0 0 0;color:#9da7b3;">Upload phone or PC gallery photos & videos → see live real-time edits, animate photos, mix music & download MP4 or PNG.</p>
+        <p style="margin:4px 0 0 0;color:#9da7b3;">Upload phone or PC gallery photos & videos → enhance, pick per-photo motion, animate, mix audio & download MP4/PNG.</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -58,37 +64,41 @@ with main_col:
     if uploaded_files:
         os.makedirs("uploaded_studio_media", exist_ok=True)
         saved_imgs, saved_vids = [], []
+        batch_ts = int(time.time())
         for idx, uf in enumerate(uploaded_files):
             ext = os.path.splitext(uf.name)[1].lower()
             if ext in (".mp4", ".mov"):
-                vp = os.path.join("uploaded_studio_media", f"gal_v_{int(time.time())}_{idx}.mp4")
+                vp = os.path.join("uploaded_studio_media", f"gal_v_{batch_ts}_{idx}.mp4")
                 with open(vp, "wb") as f:
                     f.write(uf.getbuffer())
                 saved_vids.append(vp)
             else:
-                ip = os.path.join("uploaded_studio_media", f"gal_p_{int(time.time())}_{idx}.png")
-                Image.open(uf).convert("RGB").save(ip)
+                ip = os.path.join("uploaded_studio_media", f"gal_p_{batch_ts}_{idx}.png")
+                with Image.open(uf) as im:
+                    im.convert("RGB").save(ip)
                 saved_imgs.append(ip)
         if saved_imgs:
             st.session_state.gallery_images = saved_imgs
+            st.session_state.gal_sel_idx = 0
         if saved_vids:
             for vp in saved_vids:
                 if vp not in st.session_state.scene_videos:
                     st.session_state.scene_videos.append(vp)
         st.success(f"Loaded {len(saved_imgs)} photo(s) and {len(saved_vids)} video(s)!")
 
-    if st.session_state.gallery_images:
+    gallery_imgs = st.session_state.get("gallery_images") or []
+    if gallery_imgs:
         st.markdown("### Step 2A: Live Photo Enhancer & Personal PNG Export")
-        p_opts = [f"Photo {i + 1}" for i in range(len(st.session_state.gallery_images))]
-        cur_p_label = f"Photo {min(st.session_state.gal_sel_idx, len(p_opts) - 1) + 1}"
-        chosen_p = button_selector("Select Gallery Photo", p_opts, cur_p_label, "gal_p_btn", cols=4)
+        p_opts = [f"Photo {i + 1}" for i in range(len(gallery_imgs))]
+        sel_idx = min(st.session_state.gal_sel_idx, len(p_opts) - 1)
+        chosen_p = button_selector("Select Gallery Photo", p_opts, p_opts[sel_idx], "gal_p_btn", cols=4)
         sel_idx = p_opts.index(chosen_p)
         if sel_idx != st.session_state.gal_sel_idx:
             st.session_state.gal_sel_idx = sel_idx
             st.session_state.preview_scene_idx = sel_idx
             st.rerun()
 
-        p_path = st.session_state.gallery_images[sel_idx]
+        p_path = gallery_imgs[sel_idx]
         pc1, pc2 = st.columns(2)
         with pc1:
             p_bright = st.slider("Photo Brightness", 0.6, 1.5, 1.05, 0.02, key="gal_pb")
@@ -102,9 +112,20 @@ with main_col:
             st.session_state.gal_photo_fx = new_pfx
             st.rerun()
 
+        motion_opts = ["Auto Alternate", "Zoom In", "Zoom Out", "Pan Right", "Pan Left", "Ken Burns Orbit"]
+        cur_motion = st.session_state.gal_motion_modes.get(sel_idx, "Auto Alternate")
+        chosen_motion = st.selectbox("Motion Style for Selected Photo", motion_opts, index=motion_opts.index(cur_motion), key=f"gal_m_{sel_idx}")
+        st.session_state.gal_motion_modes[sel_idx] = chosen_motion
+
         with Image.open(p_path) as im:
             enhanced = ensure_exact_size(im, width, height, bg_mode=st.session_state.bg_fit_mode)
-            enhanced = apply_pil_effects(enhanced, brightness=p_bright, contrast=p_cont, saturation=p_sat, video_fx=st.session_state.gal_photo_fx)
+            enhanced = apply_pil_effects(
+                enhanced,
+                brightness=p_bright,
+                contrast=p_cont,
+                saturation=p_sat,
+                video_fx=st.session_state.gal_photo_fx,
+            )
             if p_caption.strip():
                 enhanced = render_cinema_captions_and_hook(enhanced, p_caption, width, height, lang="English", position="Bottom")
         buf = BytesIO()
@@ -129,15 +150,17 @@ with main_col:
             os.makedirs("generated_videos", exist_ok=True)
             new_clips = []
             prog = st.progress(0.0)
-            for idx, gp in enumerate(st.session_state.gallery_images):
-                vp = os.path.join("generated_videos", f"gal_motion_{idx}_{int(time.time())}.mp4")
+            batch_ts = int(time.time())
+            for idx, gp in enumerate(gallery_imgs):
+                vp = os.path.join("generated_videos", f"gal_motion_{idx}_{batch_ts}.mp4")
+                m_mode = st.session_state.gal_motion_modes.get(idx, "Auto Alternate")
                 build_25d_parallax_clip(
                     img_path=gp,
                     out_path=vp,
                     target_w=width,
                     target_h=height,
                     duration=gal_dur,
-                    motion_mode="Auto Alternate",
+                    motion_mode=m_mode,
                     scene_idx=idx,
                     brightness=st.session_state.editor_brightness,
                     contrast=st.session_state.editor_contrast,
@@ -148,7 +171,7 @@ with main_col:
                     motion_strength=st.session_state.motion_strength_mode,
                 )
                 new_clips.append(vp)
-                prog.progress((idx + 1) / len(st.session_state.gallery_images))
+                prog.progress((idx + 1) / len(gallery_imgs))
             if replace_tl:
                 st.session_state.scene_videos = new_clips
             else:
