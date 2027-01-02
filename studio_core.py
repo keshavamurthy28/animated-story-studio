@@ -920,30 +920,53 @@ def generate_ai_keyframe(
         h_p = max(512, min(1024, (target_h // 8) * 8))
         enc = urllib.parse.quote(clean_p[:350], safe="")
         last_status = "unknown"
-        for attempt in range(2):
-            url = f"https://image.pollinations.ai/prompt/{enc}?width={w_p}&height={h_p}&seed={seed + attempt}&model=flux&nologo=true"
+        for m_name in ("flux", "turbo"):
+            url = f"https://image.pollinations.ai/prompt/{enc}?width={w_p}&height={h_p}&seed={seed}&model={m_name}&nologo=true"
             try:
                 r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45)
                 last_status = str(r.status_code)
                 if r.ok and "image/" in r.headers.get("Content-Type", ""):
-                    return ensure_exact_size(Image.open(BytesIO(r.content)), target_w, target_h), "Pollinations FLUX (Free)"
+                    return ensure_exact_size(Image.open(BytesIO(r.content)), target_w, target_h), f"Pollinations {m_name} (Free)"
             except Exception as exc:
                 last_status = str(exc)
-            time.sleep(1.2)
+            time.sleep(1.0)
         raise RuntimeError(f"Pollinations failed ({last_status})")
+
+    def run_hf_space_flux():
+        from gradio_client import Client
+
+        w_p = max(512, min(1024, (target_w // 8) * 8))
+        h_p = max(512, min(1024, (target_h // 8) * 8))
+        client = Client("black-forest-labs/FLUX.1-schnell", hf_token=(hf_token.strip() if hf_token else None))
+        res = client.predict(
+            prompt=clean_p,
+            seed=int(seed),
+            randomize_seed=False,
+            width=w_p,
+            height=h_p,
+            num_inference_steps=4,
+            api_name="/infer",
+        )
+        img_out = res[0] if isinstance(res, (list, tuple)) else res
+        if isinstance(img_out, dict):
+            img_out = img_out.get("path") or img_out.get("url")
+        if img_out and os.path.exists(str(img_out)):
+            return ensure_exact_size(Image.open(str(img_out)), target_w, target_h), "HF Free Space (FLUX.1-schnell)"
+        raise RuntimeError("HF Space returned no image path")
 
     order = [
         ("Pollinations", run_pollinations),
+        ("HF Space FLUX", run_hf_space_flux),
         ("Gemini", run_gemini),
         ("Hugging Face", run_hf),
         ("Cloudflare", run_cf),
     ]
     if "Gemini" in engine_choice:
-        order = [("Gemini", run_gemini), ("Pollinations", run_pollinations), ("Hugging Face", run_hf), ("Cloudflare", run_cf)]
+        order = [("Gemini", run_gemini), ("Pollinations", run_pollinations), ("HF Space FLUX", run_hf_space_flux), ("Hugging Face", run_hf), ("Cloudflare", run_cf)]
     elif "Hugging Face" in engine_choice:
-        order = [("Hugging Face", run_hf), ("Pollinations", run_pollinations), ("Gemini", run_gemini), ("Cloudflare", run_cf)]
+        order = [("Hugging Face", run_hf), ("HF Space FLUX", run_hf_space_flux), ("Pollinations", run_pollinations), ("Gemini", run_gemini), ("Cloudflare", run_cf)]
     elif "Cloudflare" in engine_choice:
-        order = [("Cloudflare", run_cf), ("Pollinations", run_pollinations), ("Gemini", run_gemini), ("Hugging Face", run_hf)]
+        order = [("Cloudflare", run_cf), ("Pollinations", run_pollinations), ("HF Space FLUX", run_hf_space_flux), ("Gemini", run_gemini), ("Hugging Face", run_hf)]
 
     for name, fn in order:
         try:

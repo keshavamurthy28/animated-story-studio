@@ -155,28 +155,44 @@ def render_studio_css():
         """
         <style>
         html, body, [class*="css"] { font-size: 14px; }
-        .stApp { background-color: #090b10; color: #f3f6fc; }
         .inshot-topbar {
             display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
             gap: 10px; background: linear-gradient(90deg, #121622 0%, #1b1f33 100%);
-            border: 1px solid #2b3245; border-radius: 14px; padding: 10px 16px; margin-bottom: 10px;
+            color: #ffffff !important;
+            border: 1px solid #2b3245; border-radius: 12px; padding: 8px 14px; margin-bottom: 8px;
         }
+        .inshot-topbar span { color: #ffffff !important; }
         .inshot-pill {
-            background: linear-gradient(90deg, #ff2e63, #ff7a3d); color: #ffffff;
+            background: linear-gradient(90deg, #ff2e63, #ff7a3d); color: #ffffff !important;
             font-weight: 800; font-size: 11px; padding: 3px 10px; border-radius: 999px; letter-spacing: 0.4px;
         }
         .stButton > button {
             border-radius: 8px; padding: 0.25rem 0.5rem; font-weight: 600; min-height: 31px; font-size: 12.5px;
         }
+        button[data-testid="stBaseButton-secondary"], button[kind="secondary"] {
+            background-color: #1e293b !important;
+            color: #ffffff !important;
+            border: 1px solid #475569 !important;
+        }
+        button[data-testid="stBaseButton-secondary"]:hover, button[kind="secondary"]:hover {
+            background-color: #334155 !important;
+            color: #ffffff !important;
+            border-color: #94a3b8 !important;
+        }
+        button[data-testid="stBaseButton-primary"], button[kind="primary"] {
+            background-color: #e11d48 !important;
+            color: #ffffff !important;
+            border: 1px solid #fb7185 !important;
+        }
         .stTabs [data-baseweb="tab-list"] {
-            gap: 4px; background: #121622; padding: 4px; border-radius: 10px; border: 1px solid #272e40;
+            gap: 4px; background: #1e293b; padding: 4px; border-radius: 10px; border: 1px solid #334155;
             overflow-x: auto;
         }
         .stTabs [data-baseweb="tab"] {
-            border-radius: 7px; padding: 4px 10px; font-weight: 600; font-size: 12.5px;
+            border-radius: 7px; padding: 4px 10px; font-weight: 600; font-size: 12.5px; color: #f8fafc !important;
         }
         @media (max-width: 768px) {
-            .inshot-topbar { padding: 10px 12px; }
+            .inshot-topbar { padding: 8px 10px; }
             .stButton > button { width: 100%; }
         }
         </style>
@@ -418,6 +434,23 @@ def render_inshot_studio(key_prefix: str, width: int, height: int, keys: dict, o
     ])
 
     with t_ai:
+        up_char_col1, up_char_col2 = st.columns([2, 1])
+        with up_char_col1:
+            ai_ref_up = st.file_uploader(
+                "📸 Upload Your Photo as Main Character (Optional — builds character & scenes from your photo)",
+                type=["png", "jpg", "jpeg", "webp"],
+                key=f"{key_prefix}_ai_ref_up",
+            )
+            if ai_ref_up is not None:
+                os.makedirs("uploaded_studio_media", exist_ok=True)
+                rp = os.path.join("uploaded_studio_media", f"main_char_{int(time.time())}.png")
+                Image.open(ai_ref_up).convert("RGB").save(rp)
+                st.session_state.cast[0]["ref_photo"] = rp
+                st.session_state.use_same_face_all_scenes = True
+        with up_char_col2:
+            if st.session_state.cast[0].get("ref_photo") and os.path.exists(st.session_state.cast[0]["ref_photo"]):
+                st.image(st.session_state.cast[0]["ref_photo"], caption="Active Character Photo", width=90)
+
         style_short = {k: k.split("(")[0].strip() for k in ANIMATION_STYLES.keys()}
         new_style = button_selector("Cinema / Animation Style", list(ANIMATION_STYLES.keys()), st.session_state.animation_style_name, f"{key_prefix}_dk_style", cols=3, short_labels=style_short)
         if new_style != st.session_state.animation_style_name:
@@ -425,8 +458,8 @@ def render_inshot_studio(key_prefix: str, width: int, height: int, keys: dict, o
             st.rerun()
 
         img_engines = [
-            "Gemini Image (Best Consistency)",
             "Pollinations (Free No-Key)",
+            "Gemini Image (Best Consistency)",
             "Hugging Face (FLUX.1-schnell)",
             "Cloudflare Workers AI (FLUX)",
         ]
@@ -454,18 +487,19 @@ def render_inshot_studio(key_prefix: str, width: int, height: int, keys: dict, o
             os.makedirs("generated_videos", exist_ok=True)
             style_desc = ANIMATION_STYLES[st.session_state.animation_style_name]
             cast_lookup = {c["name"]: c for c in st.session_state.cast}
+            shared_ref = st.session_state.cast[0].get("ref_photo", "") if st.session_state.use_same_face_all_scenes else ""
             new_images, new_videos = [], []
             prog = st.progress(0.0)
             status = st.empty()
 
             for idx, sc in enumerate(st.session_state.scenes):
                 char_obj = cast_lookup.get(sc.get("speaker", ""), st.session_state.cast[0])
-                char_ref = char_obj.get("ref_photo", "")
+                char_ref = shared_ref or char_obj.get("ref_photo", "")
                 status.info(f"Scene {idx + 1}/{len(st.session_state.scenes)}: Rendering AI keyframe & animation...")
                 full_prompt = f"{style_desc}. {sc.get('visual', '')}"
 
                 kf_path = os.path.join("generated_keyframes", f"kf_{idx}_{int(time.time())}.png")
-                pil_kf, img_src, _ = generate_ai_keyframe_pooled(
+                pil_kf, img_src, img_errs = generate_ai_keyframe_pooled(
                     engine_choice=st.session_state.img_engine_choice,
                     cf_account_id=keys["cf_account_id"],
                     cf_api_token=keys["cf_api_token"],
@@ -477,6 +511,10 @@ def render_inshot_studio(key_prefix: str, width: int, height: int, keys: dict, o
                     ref_photo_path=char_ref,
                     seed=800 + idx * 31,
                 )
+                if "Procedural" in (img_src or "") and img_errs:
+                    st.warning(f"Scene {idx + 1} AI image fallback ({'; '.join(img_errs[-2:])}). Add a Gemini or HF key in '🔑 2-Gmail APIs' for full character accuracy!")
+                else:
+                    st.toast(f"Scene {idx + 1} image: {img_src}")
                 pil_kf.save(kf_path)
                 new_images.append(kf_path)
 
