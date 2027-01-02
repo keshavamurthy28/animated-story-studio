@@ -1830,3 +1830,120 @@ def analyze_frame_to_character_and_place(frame_path: str, gemini_keys: list) -> 
         except Exception:
             continue
     return {}
+
+
+# ==============================================================================
+# PHOTO COLLAGE MAKER (2-GRID, 3-GRID, 4-GRID, 6-GRID)
+# ==============================================================================
+COLLAGE_LAYOUTS = [
+    "2-Grid Side-by-Side",
+    "2-Grid Top-Bottom",
+    "3-Grid Story",
+    "4-Grid Square",
+    "6-Grid Reel",
+]
+
+
+def build_photo_collage(
+    image_paths: list,
+    layout: str,
+    target_w: int = 1080,
+    target_h: int = 1080,
+    gap: int = 12,
+    bg_color: tuple = (15, 20, 32),
+) -> Image.Image:
+    """Composes uploaded photos into a clean, border-gapped collage."""
+    valid = [p for p in image_paths if os.path.exists(p)]
+    if not valid:
+        return Image.new("RGB", (target_w, target_h), bg_color)
+
+    canvas = Image.new("RGB", (target_w, target_h), bg_color)
+    g = max(0, int(gap))
+
+    def _place(idx_img, x, y, w, h):
+        p = valid[idx_img % len(valid)]
+        with Image.open(p) as im:
+            cell = ensure_exact_size(im.convert("RGB"), max(10, int(w)), max(10, int(h)), bg_mode="Crop Fill")
+        canvas.paste(cell, (int(x), int(y)))
+
+    if layout == "2-Grid Side-by-Side":
+        cw = (target_w - 3 * g) // 2
+        ch = target_h - 2 * g
+        _place(0, g, g, cw, ch)
+        _place(1, 2 * g + cw, g, cw, ch)
+    elif layout == "2-Grid Top-Bottom":
+        cw = target_w - 2 * g
+        ch = (target_h - 3 * g) // 2
+        _place(0, g, g, cw, ch)
+        _place(1, g, 2 * g + ch, cw, ch)
+    elif layout == "3-Grid Story":
+        cw = target_w - 2 * g
+        top_h = int((target_h - 3 * g) * 0.52)
+        bot_h = target_h - 3 * g - top_h
+        half_w = (target_w - 3 * g) // 2
+        _place(0, g, g, cw, top_h)
+        _place(1, g, 2 * g + top_h, half_w, bot_h)
+        _place(2, 2 * g + half_w, 2 * g + top_h, half_w, bot_h)
+    elif layout == "6-Grid Reel":
+        cols, rows = 2, 3
+        cw = (target_w - (cols + 1) * g) // cols
+        ch = (target_h - (rows + 1) * g) // rows
+        for r in range(rows):
+            for c in range(cols):
+                _place(r * cols + c, g + c * (cw + g), g + r * (ch + g), cw, ch)
+    else:  # 4-Grid Square
+        cols, rows = 2, 2
+        cw = (target_w - (cols + 1) * g) // cols
+        ch = (target_h - (rows + 1) * g) // rows
+        for r in range(rows):
+            for c in range(cols):
+                _place(r * cols + c, g + c * (cw + g), g + r * (ch + g), cw, ch)
+
+    return canvas
+
+
+# ==============================================================================
+# URL + INSTRUCTION -> AUTO STORY, CHARACTERS & SCENES
+# ==============================================================================
+def build_project_from_url_and_instruction(
+    url_or_topic: str,
+    instruction: str,
+    art_style_name: str,
+    gemini_keys: list,
+    num_scenes: int = 4,
+) -> tuple:
+    """Downloads URL frames (if URL given), analyzes character/place, and builds full script & cast."""
+    extracted_frames = []
+    frame_info = {}
+    cleaned = (url_or_topic or "").strip()
+
+    if cleaned.startswith("http://") or cleaned.startswith("https://"):
+        try:
+            vp = download_social_media(cleaned, media_kind="video", prefix="url_dir")
+            extracted_frames = extract_frames_from_video(vp, num_frames=num_scenes)
+            if extracted_frames:
+                frame_info = analyze_frame_to_character_and_place(extracted_frames[0], gemini_keys)
+        except Exception:
+            pass
+
+    combined_prompt = (
+        f"User Instruction: {instruction.strip() or 'Create a viral engaging story reel.'}\n"
+        f"Source URL/Topic: {cleaned}\n"
+        f"Detected Character: {frame_info.get('character_name', '')} ({frame_info.get('face', '')}, {frame_info.get('outfit', '')})\n"
+        f"Detected Setting: {frame_info.get('place', '')}"
+    )
+    cast_out, scenes_out, src = generate_story_and_cast(
+        gemini_keys=gemini_keys,
+        one_liner=combined_prompt,
+        genre_name=list(GENRE_PRESETS.keys())[0],
+        art_style_name=art_style_name,
+        num_scenes=num_scenes,
+    )
+    if extracted_frames and cast_out:
+        cast_out[0]["ref_photo"] = extracted_frames[0]
+        if frame_info.get("face"):
+            cast_out[0]["face"] = frame_info["face"]
+        if frame_info.get("outfit"):
+            cast_out[0]["outfit"] = frame_info["outfit"]
+
+    return cast_out, scenes_out, extracted_frames, src

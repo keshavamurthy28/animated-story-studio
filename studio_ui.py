@@ -68,20 +68,18 @@ def init_studio_state():
 
 
 def button_selector(label: str, options: list, current_val: str, key_prefix: str, cols: int = 4, short_labels: dict = None) -> str:
-    """Renders compact small pill buttons instead of dropdowns."""
+    """Renders tightly packed, zero-gap small pill buttons instead of dropdowns."""
     if label:
         st.markdown(f"**{label}**")
     selected = current_val if current_val in options else options[0]
-    for row_start in range(0, len(options), cols):
-        row_opts = options[row_start : row_start + cols]
-        col_objs = st.columns(len(row_opts))
-        for idx_c, opt in enumerate(row_opts):
-            disp = short_labels.get(opt, opt) if short_labels else opt
-            is_active = opt == selected
-            btn_type = "primary" if is_active else "secondary"
-            prefix = "✓ " if is_active else ""
-            if col_objs[idx_c].button(f"{prefix}{disp}", key=f"{key_prefix}_b_{row_start + idx_c}", type=btn_type):
-                return opt
+    col_objs = st.columns(len(options))
+    for idx_c, opt in enumerate(options):
+        disp = short_labels.get(opt, opt) if short_labels else opt
+        is_active = opt == selected
+        btn_type = "primary" if is_active else "secondary"
+        prefix = "✓ " if is_active else ""
+        if col_objs[idx_c].button(f"{prefix}{disp}", key=f"{key_prefix}_b_{idx_c}", type=btn_type):
+            return opt
     return selected
 
 
@@ -108,12 +106,18 @@ def render_studio_css():
             font-weight: 800; font-size: 11px; padding: 3px 10px; border-radius: 999px;
         }
         .stButton > button, .stDownloadButton > button {
-            border-radius: 7px; padding: 0.22rem 0.75rem !important; font-weight: 600;
+            border-radius: 7px; padding: 0.22rem 0.72rem !important; font-weight: 600;
             min-height: 28px !important; height: auto !important; font-size: 12.5px !important;
-            width: auto !important; display: inline-flex !important;
+            width: auto !important; white-space: nowrap !important; display: inline-flex !important;
         }
         div[data-testid="stButton"], div[data-testid="stDownloadButton"] {
             width: fit-content !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(div[data-testid="stButton"]) {
+            flex-wrap: wrap !important; gap: 6px !important; justify-content: flex-start !important;
+        }
+        div[data-testid="stColumn"]:has(> div > div > div[data-testid="stButton"]) {
+            flex: 0 0 auto !important; width: auto !important; min-width: fit-content !important;
         }
         button[data-testid="stBaseButton-secondary"], button[kind="secondary"] {
             background-color: #1e293b !important; color: #ffffff !important; border: 1px solid #475569 !important;
