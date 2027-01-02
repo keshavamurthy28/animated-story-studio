@@ -15,6 +15,7 @@ from studio_core import (
     TRANSITION_PRESETS,
     TTS_VOICES,
     animate_scene_clip,
+    apply_ai_lipsync,
     apply_atmosphere_overlay,
     apply_filters_and_grade,
     build_locked_image_prompt,
@@ -274,37 +275,58 @@ with tab_img:
             st.rerun()
 
 with tab_anim:
-    st.session_state.use_ai_video = st.checkbox("Try Free AI Video (HF Wan 2.1 / LTX-Video) before 2.5D Cinema Motion", value=st.session_state.use_ai_video)
-    if st.button("🎬 Animate ALL Scenes (AI Video + 2.5D Motion + Atmosphere)", type="primary", use_container_width=True):
-        if len(st.session_state.images) < num_sc or any(not os.path.exists(p) for p in st.session_state.images[:num_sc]):
-            st.error("Generate all scene images in '✨ Generate AI Image' first!")
-        else:
-            os.makedirs("generated_videos", exist_ok=True)
-            prog = st.progress(0.0)
-            log = st.empty()
-            new_vids = []
-            for i, s_item in enumerate(scenes):
-                log.info(f"Scene {i + 1}/{num_sc}: Animating ({s_item.get('motion', 'Slow Push-In')} + {s_item.get('atmosphere', 'None')})...")
-                out_v = os.path.join("generated_videos", f"clip_{i}_{int(time.time())}.mp4")
-                mp4_p, eng, _ = animate_scene_clip(
-                    img_path=st.session_state.images[i],
-                    out_mp4_path=out_v,
-                    prompt_text=s_item.get("visual", ""),
-                    target_w=w,
-                    target_h=h,
-                    duration=float(s_item.get("duration", 4.0)),
-                    motion_preset=s_item.get("motion", "Slow Push-In"),
-                    atmosphere=s_item.get("atmosphere", "None"),
-                    use_ai_video=st.session_state.use_ai_video,
-                    hf_tokens=h_pool,
-                    scene_idx=i,
-                    bg_fit_mode=st.session_state.bg_fit_mode,
-                )
-                new_vids.append(mp4_p)
-                prog.progress((i + 1) / num_sc)
-            st.session_state.scene_videos = new_vids
-            log.success(f"Animated {len(new_vids)} clips! Click '🎬 Export Final Movie MP4' above.")
-            st.rerun()
+    st.session_state.use_ai_video = st.checkbox("Try Free AI Video (Google Veo 2.0 / HF Wan 2.1 / LTX-Video) before 2.5D Cinema Motion", value=st.session_state.use_ai_video)
+    an1, an2 = st.columns(2)
+    with an1:
+        if st.button("🎬 Animate ALL Scenes (AI Video + 2.5D Motion + Atmosphere)", type="primary", use_container_width=True):
+            if len(st.session_state.images) < num_sc or any(not os.path.exists(p) for p in st.session_state.images[:num_sc]):
+                st.error("Generate all scene images in '✨ Generate AI Image' first!")
+            else:
+                os.makedirs("generated_videos", exist_ok=True)
+                prog = st.progress(0.0)
+                log = st.empty()
+                new_vids = []
+                for i, s_item in enumerate(scenes):
+                    log.info(f"Scene {i + 1}/{num_sc}: Animating ({s_item.get('motion', 'Slow Push-In')} + {s_item.get('atmosphere', 'None')})...")
+                    out_v = os.path.join("generated_videos", f"clip_{i}_{int(time.time())}.mp4")
+                    mp4_p, eng, _ = animate_scene_clip(
+                        img_path=st.session_state.images[i],
+                        out_mp4_path=out_v,
+                        prompt_text=s_item.get("visual", ""),
+                        target_w=w,
+                        target_h=h,
+                        duration=float(s_item.get("duration", 4.0)),
+                        motion_preset=s_item.get("motion", "Slow Push-In"),
+                        atmosphere=s_item.get("atmosphere", "None"),
+                        use_ai_video=st.session_state.use_ai_video,
+                        gemini_keys=g_pool,
+                        hf_tokens=h_pool,
+                        scene_idx=i,
+                        bg_fit_mode=st.session_state.bg_fit_mode,
+                    )
+                    new_vids.append(mp4_p)
+                    prog.progress((i + 1) / num_sc)
+                st.session_state.scene_videos = new_vids
+                log.success(f"Animated {len(new_vids)} clips! Click '🎬 Export Final Movie MP4' above.")
+                st.rerun()
+    with an2:
+        if st.button(f"🗣️ Apply AI Lip-Sync to Scene {cur_idx + 1} (SadTalker)", use_container_width=True):
+            face_p = st.session_state.images[cur_idx] if cur_idx < len(st.session_state.images) else ""
+            aud_p = st.session_state.audio_files[cur_idx] if cur_idx < len(st.session_state.audio_files) else ""
+            if not face_p or not aud_p:
+                st.warning("Generate Scene Image and Voiceover first!")
+            else:
+                os.makedirs("generated_videos", exist_ok=True)
+                ls_out = os.path.join("generated_videos", f"lipsync_{cur_idx}_{int(time.time())}.mp4")
+                with st.spinner("Running SadTalker Lip-Sync..."):
+                    mp4_ls, eng, errs = apply_ai_lipsync(face_p, aud_p, ls_out, hf_tokens=h_pool)
+                    if mp4_ls and os.path.exists(mp4_ls):
+                        while len(st.session_state.scene_videos) <= cur_idx:
+                            st.session_state.scene_videos.append(mp4_ls)
+                        st.session_state.scene_videos[cur_idx] = mp4_ls
+                        st.success(f"Lip-Sync applied via {eng}!")
+                    else:
+                        st.error(f"Lip-Sync Space busy/unavailable: {'; '.join(errs[:2])}")
 
 with tab_vo:
     st.caption("Uses free Microsoft Edge Neural TTS (Hindi, Urdu, English, Kannada) and auto-syncs scene duration to voiceover + 0.3s.")

@@ -1,11 +1,16 @@
 import os
 import time
+from io import BytesIO
 
 import streamlit as st
 from PIL import Image
 
 from studio_core import (
+    FILTER_PRESETS,
+    animate_scene_clip,
+    apply_filters_and_grade,
     delete_project_json,
+    ensure_exact_size,
     list_saved_projects,
     load_project_json,
     save_project_json,
@@ -14,13 +19,13 @@ from studio_ui import init_studio_state, render_sidebar, render_studio_css
 
 init_studio_state()
 render_studio_css()
-render_sidebar()
+w, h, g_pool, h_pool = render_sidebar()
 
 st.markdown(
     """
     <div class="inshot-header">
         <div><span class="inshot-badge">SAVED PROJECTS & GALLERY</span> <span style="font-weight:700;font-size:17px;margin-left:8px;">🖼️ My Gallery & Projects</span></div>
-        <span style="font-size:12px;">Save/Reload projects (JSON), upload local photos/videos, and download generated assets</span>
+        <span style="font-size:12px;">Save/Reload projects (JSON), enhance photos (PNG), animate gallery photos & download MP4s</span>
     </div>
     """,
     unsafe_allow_html=True,
@@ -72,9 +77,9 @@ if saved:
 
 st.divider()
 
-# --- 2. UPLOAD LOCAL GALLERY MEDIA ---
-st.markdown("### 📥 Upload Local Photos or Video Clips into Active Project")
-ups = st.file_uploader("Select Photos or MP4 Clips", type=["png", "jpg", "jpeg", "webp", "mp4", "mov"], accept_multiple_files=True)
+# --- 2. UPLOAD LOCAL GALLERY MEDIA & PHOTO ENHANCER ---
+st.markdown("### 📥 Upload Local Photos or Video Clips")
+ups = st.file_uploader("Select Photos or MP4 Clips from Mobile/PC", type=["png", "jpg", "jpeg", "webp", "mp4", "mov"], accept_multiple_files=True)
 if ups:
     os.makedirs("uploaded_studio_media", exist_ok=True)
     for i, uf in enumerate(ups):
@@ -90,6 +95,35 @@ if ups:
             st.session_state.images.append(ip)
     st.success(f"Added {len(ups)} file(s) to your active project!")
 
+valid_imgs = [p for p in st.session_state.images if os.path.exists(p)]
+if valid_imgs:
+    with st.expander("✨ Photo Enhancer & Animate Gallery Photos", expanded=True):
+        sel_i = st.selectbox("Select Photo", range(len(valid_imgs)), format_func=lambda i: f"Photo #{i + 1}")
+        ec1, ec2 = st.columns([1, 1.4])
+        with ec2:
+            p_br = st.slider("Brightness", 0.6, 1.5, 1.05, 0.02, key="gal_br")
+            p_ct = st.slider("Contrast", 0.6, 1.6, 1.10, 0.02, key="gal_ct")
+            p_sat = st.slider("Saturation", 0.5, 1.8, 1.12, 0.02, key="gal_sat")
+            p_flt = st.selectbox("Filter", FILTER_PRESETS, key="gal_flt")
+        with Image.open(valid_imgs[sel_i]) as im:
+            enh = ensure_exact_size(im, w, h, st.session_state.bg_fit_mode)
+            enh = apply_filters_and_grade(enh, p_br, p_ct, p_sat, 1.15, p_flt)
+        with ec1:
+            st.image(enh, caption="Enhanced Preview", use_container_width=True)
+            buf = BytesIO()
+            enh.save(buf, format="PNG")
+            st.download_button("⬇️ Download Enhanced PNG", data=buf.getvalue(), file_name=f"Enhanced_{sel_i + 1}.png", mime="image/png", use_container_width=True)
+
+        if st.button("🎬 Animate All Photos into 2.5D Motion Clips", type="primary", use_container_width=True):
+            os.makedirs("generated_videos", exist_ok=True)
+            new_v = []
+            for idx_p, ip in enumerate(valid_imgs):
+                out_v = os.path.join("generated_videos", f"gal_anim_{idx_p}_{int(time.time())}.mp4")
+                mp4_p, _, _ = animate_scene_clip(ip, out_v, "Smooth gallery motion", w, h, duration=3.5, motion_preset="Slow Push-In", use_ai_video=False, scene_idx=idx_p, bg_fit_mode=st.session_state.bg_fit_mode)
+                new_v.append(mp4_p)
+            st.session_state.scene_videos = new_v
+            st.success(f"Animated {len(new_v)} photo(s)! Go to Page 2 (Visual & AI Video Studio) to add music & export MP4.")
+
 st.divider()
 
 # --- 3. DOWNLOAD GENERATED ASSETS ---
@@ -98,13 +132,3 @@ if st.session_state.final_mp4_path and os.path.exists(st.session_state.final_mp4
     st.video(st.session_state.final_mp4_path)
     with open(st.session_state.final_mp4_path, "rb") as f:
         st.download_button("⬇️ Download Final Movie MP4", data=f.read(), file_name=os.path.basename(st.session_state.final_mp4_path), mime="video/mp4", use_container_width=True)
-
-valid_imgs = [p for p in st.session_state.images if os.path.exists(p)]
-if valid_imgs:
-    st.markdown("#### Generated Scene Images")
-    cols = st.columns(min(4, len(valid_imgs)))
-    for i, ip in enumerate(valid_imgs):
-        with cols[i % len(cols)]:
-            st.image(ip, caption=f"Scene {i + 1}", use_container_width=True)
-            with open(ip, "rb") as f:
-                st.download_button("⬇️ PNG", data=f.read(), file_name=os.path.basename(ip), mime="image/png", key=f"dl_img_{i}", use_container_width=True)

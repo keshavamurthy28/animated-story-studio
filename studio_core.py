@@ -1018,12 +1018,39 @@ def animate_scene_clip(
     motion_preset: str = "Slow Push-In",
     atmosphere: str = "None",
     use_ai_video: bool = True,
+    gemini_keys: list = None,
     hf_tokens: list = None,
     scene_idx: int = 0,
     bg_fit_mode: str = "Crop Fill",
 ) -> tuple:
-    """Tries Free AI I2V (Wan 2.1 / LTX-Video), then falls back to 2.5D Cinema Motion + Atmosphere."""
+    """Tries Google Veo 2.0 -> HF Wan 2.1 / LTX-Video, then falls back to 2.5D Cinema Motion + Atmosphere."""
     errors = []
+    if use_ai_video:
+        for idx, gk in enumerate(gemini_keys or []):
+            if not gk.strip():
+                continue
+            try:
+                client = genai.Client(api_key=gk.strip())
+                aspect = "9:16" if target_h > target_w else "16:9"
+                op = client.models.generate_videos(
+                    model="veo-2.0-generate-001",
+                    prompt=f"{prompt_text}. Smooth 24fps cinema film."[:900],
+                    config=types.GenerateVideosConfig(aspect_ratio=aspect, person_generation="allow_adult"),
+                )
+                waited = 0
+                while not op.done and waited < 150:
+                    time.sleep(6)
+                    waited += 6
+                    op = client.operations.get(op)
+                if op.done and getattr(op.response, "generated_videos", None):
+                    gen_vid = op.response.generated_videos[0]
+                    client.files.download(file=gen_vid.video)
+                    gen_vid.video.save(out_mp4_path)
+                    if os.path.exists(out_mp4_path) and os.path.getsize(out_mp4_path) > 5000:
+                        return out_mp4_path, f"Google Veo 2.0 (Key #{idx + 1})", errors
+            except Exception as exc:
+                errors.append(f"Veo #{idx + 1}: {exc}")
+
     if use_ai_video and img_path and os.path.exists(img_path):
         for idx, hk in enumerate(hf_tokens or []):
             if not hk.strip():
@@ -1500,3 +1527,170 @@ def download_social_media(raw_url: str, media_kind: str = "video", prefix: str =
         except Exception as exc:
             last_err = exc
     raise RuntimeError(f"Download failed: {last_err}")
+
+
+# ==============================================================================
+# URL / VIDEO FRAME EXTRACTOR (CHARACTER & REFERENCE PHOTOS)
+# ==============================================================================
+def extract_frames_from_video(video_path: str, num_frames: int = 4, out_dir: str = "uploaded_studio_media") -> list:
+    """Extracts crisp evenly spaced frames from a downloaded YouTube/social or uploaded video."""
+    if not video_path or not os.path.exists(video_path):
+        return []
+    os.makedirs(out_dir, exist_ok=True)
+    vc = None
+    paths = []
+    try:
+        vc = VideoFileClip(video_path)
+        dur = float(vc.duration or 4.0)
+        fracs = np.linspace(0.12, 0.85, max(1, int(num_frames)))
+        stamp = int(time.time())
+        for i, fr in enumerate(fracs):
+            t_s = min(max(0.1, dur * float(fr)), max(0.1, dur - 0.1))
+            arr = vc.get_frame(t_s)
+            out_p = os.path.join(out_dir, f"extracted_{stamp}_{i}.png")
+            Image.fromarray(arr).convert("RGB").save(out_p)
+            paths.append(out_p)
+        return paths
+    finally:
+        if vc is not None:
+            try:
+                vc.close()
+            except Exception:
+                pass
+
+
+# ==============================================================================
+# AI LIP-SYNC (SADTALKER FREE ZEROGPU SPACE)
+# ==============================================================================
+def apply_ai_lipsync(face_image_path: str, audio_path: str, out_mp4_path: str, hf_tokens: list = None) -> tuple:
+    errors = []
+    if not (face_image_path and os.path.exists(face_image_path) and audio_path and os.path.exists(audio_path)):
+        return None, None, ["Missing face image or voiceover audio."]
+    try:
+        from gradio_client import Client, handle_file
+
+        tok = hf_tokens[0] if hf_tokens else None
+        for space_id in ["vinthony/SadTalker", "fffiloni/SadTalker"]:
+            try:
+                client = Client(space_id, hf_token=tok)
+                res = client.predict(
+                    handle_file(face_image_path),
+                    handle_file(audio_path),
+                    "crop",
+                    True,
+                    True,
+                    0,
+                    "256",
+                    0,
+                )
+                cand = res[0] if isinstance(res, (list, tuple)) else res
+                if isinstance(cand, dict):
+                    cand = cand.get("video") or cand.get("path")
+                if cand and os.path.exists(str(cand)):
+                    with open(str(cand), "rb") as sf, open(out_mp4_path, "wb") as df:
+                        df.write(sf.read())
+                    if os.path.getsize(out_mp4_path) > 5000:
+                        return out_mp4_path, f"Free Lip-Sync ({space_id})", errors
+            except Exception as exc:
+                errors.append(f"{space_id}: {exc}")
+    except Exception as exc:
+        errors.append(f"gradio_client: {exc}")
+    return None, None, errors
+
+
+# ==============================================================================
+# BOOK, NOVEL & MOVIE SCREENPLAY WRITER + GENRE STORY LIBRARY
+# ==============================================================================
+STORIES_ROOT_DIR = "saved_stories"
+WRITING_MODES = ["Book / Novel Chapter", "Movie / Web Series Screenplay", "Short Story"]
+STORY_GENRES = {
+    "Thriller / Suspense": "tense, fast-paced, paranoid, high-stakes",
+    "Mafia / Crime Drama": "commanding, loyal vs betrayal, luxury shadows",
+    "Sci-Fi / Cyberpunk": "futuristic, atmospheric, neon-lit, philosophical",
+    "Romance / Emotional Drama": "warm, heartfelt, unspoken tension",
+    "Horror / Supernatural": "eerie, creeping dread, atmospheric shadows",
+    "Mythology / Epic Fantasy": "grand, poetic, ancient destiny, heroic",
+    "Mystery / Detective": "observant, clever, puzzle-driven",
+    "Motivational / Slice of Life": "inspiring, grounded, uplifting",
+}
+
+
+def save_story_to_genre_library(title: str, chapters: list) -> str:
+    primary_genre = (chapters[0].get("genre") if chapters else None) or "Thriller / Suspense"
+    genre_folder = os.path.join(STORIES_ROOT_DIR, _slugify(primary_genre))
+    os.makedirs(genre_folder, exist_ok=True)
+    fp = os.path.join(genre_folder, f"{_slugify(title)}.json")
+    with open(fp, "w", encoding="utf-8") as f:
+        json.dump({"title": title, "primary_genre": primary_genre, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"), "chapters": chapters}, f, ensure_ascii=False, indent=2)
+    return fp
+
+
+def list_saved_stories_by_genre(genre_filter: str = "All") -> list:
+    if not os.path.exists(STORIES_ROOT_DIR):
+        return []
+    entries = []
+    t_slug = _slugify(genre_filter) if genre_filter != "All" else None
+    for root, _, files in os.walk(STORIES_ROOT_DIR):
+        folder = os.path.basename(root)
+        if t_slug and folder != t_slug:
+            continue
+        for fn in sorted(files):
+            if fn.endswith(".json"):
+                fp = os.path.join(root, fn)
+                try:
+                    with open(fp, "r", encoding="utf-8") as f:
+                        d = json.load(f)
+                    entries.append({
+                        "path": fp,
+                        "title": d.get("title", fn),
+                        "genre": d.get("primary_genre", folder),
+                        "updated_at": d.get("updated_at", ""),
+                        "chapters": len(d.get("chapters", [])),
+                        "words": sum(len((c.get("content") or "").split()) for c in d.get("chapters", [])),
+                    })
+                except Exception:
+                    pass
+    return sorted(entries, key=lambda x: x.get("updated_at", ""), reverse=True)
+
+
+def generate_story_continuation(gemini_keys: list, title: str, genre: str, mode: str, draft: str, hint: str = "") -> str:
+    tone = STORY_GENRES.get(genre, "cinematic and engaging")
+    for gk in (gemini_keys or []):
+        if not gk.strip():
+            continue
+        try:
+            client = genai.Client(api_key=gk.strip())
+            prompt = f"Continue this {genre} ({tone}) {mode} titled '{title}'. Direction: {hint or 'Raise tension naturally.'}\n\nDraft so far:\n{(draft or '')[-2500:]}\n\nWrite the next 1-2 paragraphs only."
+            for m_id in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+                try:
+                    r = client.models.generate_content(model=m_id, contents=prompt)
+                    if r.text and r.text.strip():
+                        return r.text.strip()
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return f"The silence deepened as the truth began to surface. {hint.strip() or 'Every choice from this moment forward would change everything.'}"
+
+
+def generate_story_suggestions(gemini_keys: list, title: str, genre: str, mode: str, draft: str) -> list:
+    for gk in (gemini_keys or []):
+        if not gk.strip():
+            continue
+        try:
+            client = genai.Client(api_key=gk.strip())
+            prompt = f"Give 3 short plot twist or scene ideas for a {genre} {mode} titled '{title}'. Draft:\n{(draft or '')[-1800:]}\nReturn JSON array of objects with keys 'type' and 'idea' only."
+            r = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+            raw = (r.text or "").strip()
+            if raw.startswith("```"):
+                raw = "\n".join(ln for ln in raw.splitlines() if not ln.strip().startswith("```")).strip()
+            data = json.loads(raw)
+            if isinstance(data, list) and data:
+                return data[:3]
+        except Exception:
+            pass
+    return [
+        {"type": "Plot Twist", "idea": f"An unexpected ally in this {genre} story reveals a hidden motive."},
+        {"type": "Character Conflict", "idea": "Force the main character to choose between loyalty and survival."},
+        {"type": "Cinematic Beat", "idea": "Cut to a quiet close-up right before the biggest reveal."},
+    ]
