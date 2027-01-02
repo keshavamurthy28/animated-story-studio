@@ -1978,3 +1978,202 @@ def analyze_project_and_coach(
         })
 
     return max(20, score), tips
+
+
+# --- DUAL-GMAIL / MULTI-KEY POOL & AI LIP-SYNC ENGINE ---
+def _parse_key_pool(*keys) -> list:
+    pool = []
+    for raw in keys:
+        if not raw:
+            continue
+        for part in str(raw).replace("\n", ",").split(","):
+            k = part.strip()
+            if k and k not in pool:
+                pool.append(k)
+    return pool
+
+
+def generate_ai_keyframe_pooled(
+    engine_choice: str,
+    cf_account_id: str,
+    cf_api_token: str,
+    hf_tokens: list,
+    gemini_keys: list,
+    prompt_text: str,
+    target_w: int,
+    target_h: int,
+    ref_photo_path: str = None,
+    seed: int = 42,
+):
+    """Rotates across multiple Gmail Gemini keys & HF tokens before falling back."""
+    all_errors = []
+    g_list = gemini_keys or [""]
+    h_list = hf_tokens or [""]
+    max_attempts = max(len(g_list), len(h_list), 1)
+
+    for idx in range(max_attempts):
+        gk = g_list[idx % len(g_list)] if g_list else ""
+        hk = h_list[idx % len(h_list)] if h_list else ""
+        pil_im, src, errs = generate_ai_keyframe(
+            engine_choice=engine_choice,
+            cf_account_id=cf_account_id,
+            cf_api_token=cf_api_token,
+            hf_token=hk,
+            gemini_key=gk,
+            prompt_text=prompt_text,
+            target_w=target_w,
+            target_h=target_h,
+            ref_photo_path=ref_photo_path,
+            seed=seed + idx * 7,
+        )
+        all_errors.extend(errs)
+        if pil_im is not None and "Procedural" not in (src or ""):
+            return pil_im, src, all_errors
+
+    return generate_ai_keyframe(
+        engine_choice=engine_choice,
+        cf_account_id=cf_account_id,
+        cf_api_token=cf_api_token,
+        hf_token="",
+        gemini_key="",
+        prompt_text=prompt_text,
+        target_w=target_w,
+        target_h=target_h,
+        ref_photo_path=ref_photo_path,
+        seed=seed,
+    )
+
+
+def generate_true_ai_video_pooled(
+    video_engine: str,
+    hf_tokens: list,
+    gemini_keys: list,
+    fal_key: str,
+    prompt_text: str,
+    action_motion: str,
+    keyframe_path: str,
+    out_mp4_path: str,
+    target_w: int,
+    target_h: int,
+):
+    """Tries all connected Gmail Gemini keys (Veo 2.0), HF tokens (Wan 2.1 / LTX), fal.ai, and free ZeroGPU Spaces."""
+    all_errors = []
+    g_list = gemini_keys or [""]
+    h_list = hf_tokens or [""]
+
+    for idx in range(max(len(g_list), len(h_list), 1)):
+        gk = g_list[idx % len(g_list)] if g_list else ""
+        hk = h_list[idx % len(h_list)] if h_list else ""
+        mp4, src, errs = generate_true_ai_video_clip(
+            video_engine=video_engine,
+            hf_token=hk,
+            gemini_key=gk,
+            fal_key=fal_key,
+            prompt_text=prompt_text,
+            action_motion=action_motion,
+            keyframe_path=keyframe_path,
+            out_mp4_path=out_mp4_path,
+            target_w=target_w,
+            target_h=target_h,
+        )
+        all_errors.extend(errs)
+        if mp4 and os.path.exists(mp4):
+            return mp4, src, all_errors
+
+    # Free public Hugging Face ZeroGPU Gradio Space fallback (no paid key needed)
+    if keyframe_path and os.path.exists(keyframe_path) and ("Auto" in video_engine or "Free Space" in video_engine):
+        try:
+            from gradio_client import Client, handle_file
+
+            for space_id in ["Lightricks/ltx-video-distilled", "Wan-AI/Wan2.1"]:
+                try:
+                    hf_tok = h_list[0] if h_list and h_list[0] else None
+                    client = Client(space_id, hf_token=hf_tok)
+                    res = client.predict(
+                        prompt=f"{prompt_text}. {action_motion}"[:500],
+                        image=handle_file(keyframe_path),
+                    )
+                    cand_path = res[0] if isinstance(res, (list, tuple)) else res
+                    if isinstance(cand_path, dict):
+                        cand_path = cand_path.get("video") or cand_path.get("path")
+                    if cand_path and os.path.exists(str(cand_path)):
+                        with open(str(cand_path), "rb") as src_f, open(out_mp4_path, "wb") as dst_f:
+                            dst_f.write(src_f.read())
+                        if os.path.getsize(out_mp4_path) > 5000:
+                            return out_mp4_path, f"HF Free Space ({space_id})", all_errors
+                except Exception as exc:
+                    all_errors.append(f"Space {space_id}: {exc}")
+        except Exception as exc:
+            all_errors.append(f"gradio_client: {exc}")
+
+    return None, None, all_errors
+
+
+def apply_ai_lipsync(
+    face_image_path: str,
+    audio_path: str,
+    out_mp4_path: str,
+    fal_key: str = "",
+    hf_token: str = "",
+):
+    """Animates a character portrait/keyframe with realistic mouth lip-sync & head motion matching the voiceover audio."""
+    errors = []
+    if not (face_image_path and os.path.exists(face_image_path) and audio_path and os.path.exists(audio_path)):
+        return None, None, ["Missing face image or voiceover audio for lip-sync."]
+
+    # 1. fal.ai SadTalker (if key provided)
+    if fal_key and fal_key.strip():
+        try:
+            with open(face_image_path, "rb") as f_im, open(audio_path, "rb") as f_au:
+                im_b64 = base64.b64encode(f_im.read()).decode("utf-8")
+                au_b64 = base64.b64encode(f_au.read()).decode("utf-8")
+            headers = {"Authorization": f"Key {fal_key.strip()}", "Content-Type": "application/json"}
+            payload = {
+                "source_image_url": f"data:image/png;base64,{im_b64}",
+                "driven_audio_url": f"data:audio/mp3;base64,{au_b64}",
+            }
+            r = requests.post("https://fal.run/fal-ai/sadtalker", headers=headers, json=payload, timeout=180)
+            if r.ok:
+                v_url = r.json().get("video", {}).get("url")
+                if v_url:
+                    vr = requests.get(v_url, timeout=90)
+                    with open(out_mp4_path, "wb") as out_f:
+                        out_f.write(vr.content)
+                    if os.path.exists(out_mp4_path) and os.path.getsize(out_mp4_path) > 5000:
+                        return out_mp4_path, "fal.ai SadTalker Lip-Sync", errors
+            else:
+                errors.append(f"fal.ai SadTalker HTTP {r.status_code}")
+        except Exception as exc:
+            errors.append(f"fal.ai SadTalker: {exc}")
+
+    # 2. Free Hugging Face ZeroGPU Lip-Sync Spaces (SadTalker)
+    try:
+        from gradio_client import Client, handle_file
+
+        for space_id in ["vinthony/SadTalker", "fffiloni/SadTalker"]:
+            try:
+                client = Client(space_id, hf_token=(hf_token.strip() if hf_token else None))
+                res = client.predict(
+                    handle_file(face_image_path),
+                    handle_file(audio_path),
+                    "crop",
+                    True,
+                    True,
+                    0,
+                    "256",
+                    0,
+                )
+                cand = res[0] if isinstance(res, (list, tuple)) else res
+                if isinstance(cand, dict):
+                    cand = cand.get("video") or cand.get("path")
+                if cand and os.path.exists(str(cand)):
+                    with open(str(cand), "rb") as sf, open(out_mp4_path, "wb") as df:
+                        df.write(sf.read())
+                    if os.path.getsize(out_mp4_path) > 5000:
+                        return out_mp4_path, f"Free Lip-Sync ({space_id})", errors
+            except Exception as exc:
+                errors.append(f"LipSync Space {space_id}: {exc}")
+    except Exception as exc:
+        errors.append(f"gradio_client: {exc}")
+
+    return None, None, errors
