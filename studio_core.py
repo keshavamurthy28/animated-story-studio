@@ -43,7 +43,7 @@ except ModuleNotFoundError:
 # ==============================================================================
 # CONSTANTS & PRESETS
 # ==============================================================================
-ANIMATION_FPS = 24
+ANIMATION_FPS = 30
 
 FORMAT_PRESETS = {
     "9:16 Reels / Shorts": (720, 1280, "9:16"),
@@ -1071,49 +1071,105 @@ def animate_scene_clip(
             except Exception as exc:
                 errors.append(f"HF I2V #{idx + 1}: {exc}")
 
-    # Guaranteed Instant 2.5D Cinema Motion Engine (crisp LANCZOS + ease-in/out + atmosphere)
+    # Free public Hugging Face ZeroGPU Image-to-Video Spaces (no paid key needed)
+    if use_ai_video and img_path and os.path.exists(img_path):
+        try:
+            from gradio_client import Client, handle_file
+
+            tok = hf_tokens[0] if hf_tokens else None
+            for space_id in ["Lightricks/ltx-video-distilled", "Wan-AI/Wan2.1"]:
+                try:
+                    c = Client(space_id, hf_token=tok)
+                    res = c.predict(prompt=f"{prompt_text}. Smooth cinematic motion."[:500], image=handle_file(img_path))
+                    cand = res[0] if isinstance(res, (list, tuple)) else res
+                    if isinstance(cand, dict):
+                        cand = cand.get("video") or cand.get("path")
+                    if cand and os.path.exists(str(cand)):
+                        with open(str(cand), "rb") as sf, open(out_mp4_path, "wb") as df:
+                            df.write(sf.read())
+                        if os.path.getsize(out_mp4_path) > 5000:
+                            return out_mp4_path, f"HF Free Space ({space_id})", errors
+                except Exception as exc:
+                    errors.append(f"Space {space_id}: {exc}")
+        except Exception as exc:
+            errors.append(f"gradio_client: {exc}")
+
+    # Guaranteed 30fps Multi-Layer 2.5D Depth Parallax + Cinema Lighting + Atmosphere Engine
     resampling = getattr(Image, "Resampling", Image).LANCZOS
+    bilinear = getattr(Image, "Resampling", Image).BILINEAR
     safe_dur = max(1.5, float(duration))
     with Image.open(img_path) as im:
         base_rgb = ensure_exact_size(im.convert("RGB"), target_w, target_h, bg_mode=bg_fit_mode)
 
-    overscan = 1.28
+    overscan = 1.30
     cw, ch = int(round(target_w * overscan)), int(round(target_h * overscan))
-    canvas = base_rgb.resize((cw, ch), resampling)
+    fg_canvas = base_rgb.resize((cw, ch), resampling)
+    bg_canvas = fg_canvas.filter(ImageFilter.GaussianBlur(radius=3))
+
+    # Smooth center subject mask for true foreground/background parallax separation (keeps subject razor-sharp)
+    subj_mask = Image.new("L", (target_w, target_h), 0)
+    mdraw = ImageDraw.Draw(subj_mask)
+    mdraw.ellipse([int(target_w * 0.12), int(target_h * 0.08), int(target_w * 0.88), int(target_h * 0.90)], fill=255)
+    subj_mask = subj_mask.filter(ImageFilter.GaussianBlur(radius=int(min(target_w, target_h) * 0.10)))
+
+    yy, xx = np.mgrid[0:target_h, 0:target_w].astype(np.float32)
+    nx = (xx - target_w * 0.5) / max(1.0, target_w * 0.5)
+    ny = (yy - target_h * 0.42) / max(1.0, target_h * 0.45)
+    radial = np.clip(1.0 - 0.30 * np.sqrt(nx * nx + ny * ny), 0.62, 1.0)[..., None]
 
     def make_frame(t):
         u = max(0.0, min(1.0, float(t) / safe_dur))
         smooth_u = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+        wave_u = math.sin(u * math.pi * 2.0)
 
         if motion_preset == "Slow Push-In":
-            scale = 1.03 + 0.18 * smooth_u
-            dx, dy = 0.0, 0.0
+            fg_scale = 1.04 + 0.22 * smooth_u
+            bg_scale = 1.02 + 0.12 * smooth_u
+            dx, dy = wave_u * 12.0, (smooth_u - 0.5) * 18.0
         elif motion_preset == "Dramatic Zoom-Out":
-            scale = 1.22 - 0.18 * smooth_u
-            dx, dy = 0.0, 0.0
+            fg_scale = 1.26 - 0.22 * smooth_u
+            bg_scale = 1.16 - 0.12 * smooth_u
+            dx, dy = wave_u * 12.0, (0.5 - smooth_u) * 18.0
         elif motion_preset == "Pan Left":
-            scale = 1.14
-            dx, dy = (0.5 - smooth_u) * 52.0, 0.0
+            fg_scale, bg_scale = 1.16, 1.10
+            dx, dy = (0.5 - smooth_u) * 68.0, math.cos(u * math.pi * 2.0) * 10.0
         elif motion_preset == "Pan Right":
-            scale = 1.14
-            dx, dy = (smooth_u - 0.5) * 52.0, 0.0
+            fg_scale, bg_scale = 1.16, 1.10
+            dx, dy = (smooth_u - 0.5) * 68.0, math.cos(u * math.pi * 2.0) * 10.0
         elif motion_preset == "Whip Zoom":
-            scale = 1.04 + 0.24 * (u ** 2)
-            dx, dy = math.sin(u * math.pi) * 14.0, 0.0
+            fg_scale = 1.04 + 0.26 * (u ** 2)
+            bg_scale = 1.02 + 0.14 * (u ** 2)
+            dx, dy = math.sin(u * math.pi) * 20.0, 0.0
         else:  # Handheld Drift
-            scale = 1.10 + 0.06 * math.sin(u * math.pi)
-            dx = math.sin(u * math.pi * 2.0) * 18.0
-            dy = math.cos(u * math.pi * 2.0) * 12.0
+            fg_scale = 1.12 + 0.08 * math.sin(u * math.pi)
+            bg_scale = 1.06 + 0.04 * math.sin(u * math.pi)
+            dx = math.sin(u * math.pi * 2.0) * 24.0
+            dy = math.cos(u * math.pi * 2.0) * 16.0
 
-        win_w = max(2, int(round(target_w / scale)))
-        win_h = max(2, int(round(target_h / scale)))
-        x0 = max(0, min(cw - win_w, int(round((cw - win_w) * 0.5 + dx))))
-        y0 = max(0, min(ch - win_h, int(round((ch - win_h) * 0.5 + dy))))
+        # Crop foreground & background at different parallax speeds
+        fw, fh = max(2, int(round(target_w / fg_scale))), max(2, int(round(target_h / fg_scale)))
+        bw, bh = max(2, int(round(target_w / bg_scale))), max(2, int(round(target_h / bg_scale)))
 
-        frame_pil = canvas.crop((x0, y0, x0 + win_w, y0 + win_h)).resize((target_w, target_h), resampling)
+        fx0 = max(0, min(cw - fw, int(round((cw - fw) * 0.5 + dx))))
+        fy0 = max(0, min(ch - fh, int(round((ch - fh) * 0.5 + dy))))
+        bx0 = max(0, min(cw - bw, int(round((cw - bw) * 0.5 + dx * 0.55))))
+        by0 = max(0, min(ch - bh, int(round((ch - bh) * 0.5 + dy * 0.55))))
+
+        fg_crop = fg_canvas.crop((fx0, fy0, fx0 + fw, fy0 + fh)).resize((target_w, target_h), resampling)
+        bg_crop = bg_canvas.crop((bx0, by0, bx0 + bw, by0 + bh)).resize((target_w, target_h), resampling)
+        frame_pil = Image.composite(fg_crop, bg_crop, subj_mask)
+
+        # Subtle smooth camera roll for dynamic life
+        roll_deg = 1.05 * math.sin(u * math.pi * 2.0) * (1.0 if scene_idx % 2 == 0 else -1.0)
+        if abs(roll_deg) > 0.05:
+            frame_pil = frame_pil.rotate(roll_deg, resample=bilinear, expand=False)
+
         if atmosphere and atmosphere != "None":
             frame_pil = apply_atmosphere_overlay(frame_pil, atmosphere, t, seed=42 + scene_idx)
-        return np.asarray(frame_pil, dtype=np.uint8)
+
+        arr = np.asarray(frame_pil, dtype=np.float32)
+        light_mod = 1.0 + 0.08 * math.sin(u * math.pi) * (radial[..., 0] - 0.72)
+        return np.clip(arr * light_mod[..., None], 0, 255).astype(np.uint8)
 
     clip = apply_duration(DynamicVideoClip(make_frame, duration=safe_dur), safe_dur)
     try:
@@ -1125,7 +1181,7 @@ def animate_scene_clip(
             ffmpeg_params=["-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
             logger=None,
         )
-        return out_mp4_path, "2.5D Cinema Motion Engine", errors
+        return out_mp4_path, "30fps 2.5D Depth Parallax Engine", errors
     finally:
         try:
             clip.close()

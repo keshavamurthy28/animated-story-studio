@@ -87,8 +87,13 @@ def render_studio_css():
             background: linear-gradient(90deg, #ff2e63, #ff7a3d); color: #ffffff !important;
             font-weight: 800; font-size: 11px; padding: 3px 10px; border-radius: 999px;
         }
-        .stButton > button {
-            border-radius: 8px; padding: 0.25rem 0.55rem; font-weight: 600; min-height: 32px; font-size: 12.5px;
+        .stButton > button, .stDownloadButton > button {
+            border-radius: 7px; padding: 0.22rem 0.75rem !important; font-weight: 600;
+            min-height: 28px !important; height: auto !important; font-size: 12.5px !important;
+            width: auto !important; display: inline-flex !important;
+        }
+        div[data-testid="stButton"], div[data-testid="stDownloadButton"] {
+            width: fit-content !important;
         }
         button[data-testid="stBaseButton-secondary"], button[kind="secondary"] {
             background-color: #1e293b !important; color: #ffffff !important; border: 1px solid #475569 !important;
@@ -128,7 +133,7 @@ def render_sidebar() -> tuple:
             st.session_state.gemini_key_2 = st.text_input("Gemini Key #2 (Rotation)", value=st.session_state.gemini_key_2, type="password")
             st.session_state.hf_token_1 = st.text_input("Hugging Face Token #1", value=st.session_state.hf_token_1, type="password")
             st.session_state.hf_token_2 = st.text_input("Hugging Face Token #2", value=st.session_state.hf_token_2, type="password")
-            if st.button("💾 Save Keys Locally", use_container_width=True):
+            if st.button("💾 Save Keys Locally"):
                 save_studio_keys({
                     "gemini_key_1": st.session_state.gemini_key_1,
                     "gemini_key_2": st.session_state.gemini_key_2,

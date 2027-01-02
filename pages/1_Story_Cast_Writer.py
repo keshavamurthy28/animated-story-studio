@@ -63,7 +63,7 @@ with tab_quick:
 
     b1, b2 = st.columns(2)
     with b1:
-        if st.button("✨ Generate Script & Character Sheet", type="primary", use_container_width=True):
+        if st.button("✨ Generate Script & Character Sheet", type="primary"):
             with st.spinner("Building Character Consistency Sheet & Scenes..."):
                 cast_out, scenes_out, src = generate_story_and_cast(
                     gemini_keys=g_pool,
@@ -81,7 +81,7 @@ with tab_quick:
                 st.session_state.bgm_mood = GENRE_PRESETS[st.session_state.genre_name]["bgm"]
                 st.success(f"Generated {len(scenes_out)} scenes & {len(cast_out)} locked character(s) via {src}!")
     with b2:
-        if st.button("⚡ Load Genre Preset Instantly", use_container_width=True):
+        if st.button("⚡ Load Genre Preset Instantly"):
             pr = GENRE_PRESETS[st.session_state.genre_name]
             st.session_state.cast = copy.deepcopy(pr["cast"])
             st.session_state.scenes = [dict(s, trim_start=0.0, trim_end=0.0) for s in copy.deepcopy(pr["scenes"])]
@@ -97,7 +97,7 @@ with tab_quick:
     with st.expander("🌐 Extract Character Photos & Scene Images from YouTube / Social URL", expanded=False):
         st.caption("Paste any YouTube / Shorts / social video URL to extract crisp character & scene frames directly into your Cast Lock or Scene Keyframes.")
         url_in = st.text_input("Video URL", placeholder="https://www.youtube.com/watch?v=...", key="url_ext_in")
-        if st.button("🎞️ Download & Extract 4 Character/Scene Frames", use_container_width=True) and url_in.strip():
+        if st.button("🎞️ Download & Extract 4 Character/Scene Frames") and url_in.strip():
             with st.spinner("Downloading video & extracting frames..."):
                 try:
                     vp = download_social_media(url_in.strip(), media_kind="video", prefix="char_src")
@@ -113,11 +113,11 @@ with tab_quick:
             for fi, fp in enumerate(ext_frames):
                 if os.path.exists(fp):
                     with f_cols[fi]:
-                        st.image(fp, caption=f"Frame {fi + 1}", use_container_width=True)
-                        if st.button("Set as Char Ref", key=f"set_cref_{fi}", use_container_width=True):
+                        st.image(fp, caption=f"Frame {fi + 1}")
+                        if st.button("Set as Char Ref", key=f"set_cref_{fi}"):
                             st.session_state.cast[0]["ref_photo"] = fp
                             st.success("Set as Character #1 Reference!")
-                        if st.button("Use in Scene", key=f"use_sc_{fi}", use_container_width=True):
+                        if st.button("Use in Scene", key=f"use_sc_{fi}"):
                             while len(st.session_state.images) <= fi:
                                 st.session_state.images.append("")
                             st.session_state.images[fi] = fp
@@ -184,14 +184,14 @@ with tab_novel:
             with c_a:
                 st.markdown(f"**{it['title']}** • `{it['genre']}` ({it['chapters']} ch, {it['words']} words)")
             with c_b:
-                if st.button("📂 Open", key=f"nv_op_{s_i}", use_container_width=True):
+                if st.button("📂 Open", key=f"nv_op_{s_i}"):
                     d = load_project_json(it["path"])
                     st.session_state.novel_title = d.get("title", "Untitled")
                     st.session_state.novel_chapters = d.get("chapters", st.session_state.novel_chapters)
                     st.session_state.novel_active_idx = 0
                     st.rerun()
             with c_c:
-                if st.button("🗑️ Delete", key=f"nv_dl_{s_i}", use_container_width=True):
+                if st.button("🗑️ Delete", key=f"nv_dl_{s_i}"):
                     delete_project_json(it["path"])
                     st.rerun()
 
@@ -200,12 +200,12 @@ with tab_novel:
         st.session_state.novel_title = st.text_input("Book / Movie Title", value=st.session_state.novel_title, key="nv_t")
     with nc2:
         st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
-        if st.button("💾 Save Story", type="primary", use_container_width=True):
+        if st.button("💾 Save Story", type="primary"):
             p = save_story_to_genre_library(st.session_state.novel_title, st.session_state.novel_chapters)
             st.success(f"Saved to `{p}`")
     with nc3:
         st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
-        if st.button("➕ New Chapter", use_container_width=True):
+        if st.button("➕ New Chapter"):
             cur = st.session_state.novel_chapters[st.session_state.novel_active_idx]
             st.session_state.novel_chapters.append({"title": f"Chapter {len(st.session_state.novel_chapters) + 1}", "genre": cur["genre"], "mode": cur["mode"], "content": ""})
             st.session_state.novel_active_idx = len(st.session_state.novel_chapters) - 1
@@ -229,16 +229,16 @@ with tab_novel:
 
     b_a, b_b, b_c = st.columns(3)
     with b_a:
-        if st.button("✨ Continue Story", type="primary", use_container_width=True):
+        if st.button("✨ Continue Story", type="primary"):
             nxt = generate_story_continuation(g_pool, st.session_state.novel_title, ch["genre"], ch["mode"], ch["content"], hint)
             ch["content"] = (ch["content"].rstrip() + "\n\n" + nxt).strip()
             save_story_to_genre_library(st.session_state.novel_title, st.session_state.novel_chapters)
             st.rerun()
     with b_b:
-        if st.button("💡 Suggest Plot Twists", use_container_width=True):
+        if st.button("💡 Suggest Plot Twists"):
             st.session_state["nv_sugs"] = generate_story_suggestions(g_pool, st.session_state.novel_title, ch["genre"], ch["mode"], ch["content"])
     with b_c:
-        if st.button("🎬 Convert Chapter to Video Scenes", use_container_width=True) and ch["content"].strip():
+        if st.button("🎬 Convert Chapter to Video Scenes") and ch["content"].strip():
             cast_out, scenes_out, _ = generate_story_and_cast(g_pool, ch["content"][:400], st.session_state.genre_name, st.session_state.art_style_name, num_scenes=4)
             st.session_state.cast = cast_out
             st.session_state.scenes = scenes_out

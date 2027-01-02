@@ -29,7 +29,7 @@ for idx, (tpl_name, tpl) in enumerate(VIRAL_REEL_TEMPLATES.items()):
                 f"Pacing: `{tpl['clip_duration']}s/clip` • Genre: `{tpl['genre']}`"
             )
         with c2:
-            if st.button("⚡ Load into InShot Studio", key=f"vr_load_{idx}", type="primary", use_container_width=True):
+            if st.button("⚡ Load into InShot Studio", key=f"vr_load_{idx}", type="primary"):
                 g_data = GENRE_PRESETS[tpl["genre"]]
                 st.session_state.project_name = tpl_name.split("(")[0].strip()
                 st.session_state.genre_name = tpl["genre"]

@@ -38,7 +38,7 @@ with sc1:
     st.session_state.project_name = st.text_input("Project Name", value=st.session_state.project_name, key="gal_proj_name")
 with sc2:
     st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
-    if st.button("💾 Save Current Project", type="primary", use_container_width=True):
+    if st.button("💾 Save Current Project", type="primary"):
         path = save_project_json(st.session_state.project_name, {
             "genre_name": st.session_state.genre_name,
             "art_style_name": st.session_state.art_style_name,
@@ -62,7 +62,7 @@ if saved:
             with c1:
                 st.markdown(f"**{p_item['name']}** • {p_item['scenes']} scenes • Saved `{p_item['saved_at']}`")
             with c2:
-                if st.button("📂 Load", key=f"ld_pr_{idx}", use_container_width=True):
+                if st.button("📂 Load", key=f"ld_pr_{idx}"):
                     data = load_project_json(p_item["path"])
                     for k in ("genre_name", "art_style_name", "format_preset", "cast", "scenes", "images", "scene_videos", "audio_files", "bgm_mood", "hook_text", "final_mp4_path"):
                         if k in data:
@@ -71,7 +71,7 @@ if saved:
                     st.success("Project loaded!")
                     st.rerun()
             with c3:
-                if st.button("🗑️ Delete", key=f"dl_pr_{idx}", use_container_width=True):
+                if st.button("🗑️ Delete", key=f"dl_pr_{idx}"):
                     delete_project_json(p_item["path"])
                     st.rerun()
 
@@ -109,12 +109,12 @@ if valid_imgs:
             enh = ensure_exact_size(im, w, h, st.session_state.bg_fit_mode)
             enh = apply_filters_and_grade(enh, p_br, p_ct, p_sat, 1.15, p_flt)
         with ec1:
-            st.image(enh, caption="Enhanced Preview", use_container_width=True)
+            st.image(enh, caption="Enhanced Preview")
             buf = BytesIO()
             enh.save(buf, format="PNG")
-            st.download_button("⬇️ Download Enhanced PNG", data=buf.getvalue(), file_name=f"Enhanced_{sel_i + 1}.png", mime="image/png", use_container_width=True)
+            st.download_button("⬇️ Download Enhanced PNG", data=buf.getvalue(), file_name=f"Enhanced_{sel_i + 1}.png", mime="image/png")
 
-        if st.button("🎬 Animate All Photos into 2.5D Motion Clips", type="primary", use_container_width=True):
+        if st.button("🎬 Animate All Photos into 2.5D Motion Clips", type="primary"):
             os.makedirs("generated_videos", exist_ok=True)
             new_v = []
             for idx_p, ip in enumerate(valid_imgs):
@@ -131,4 +131,4 @@ st.markdown("### 📦 Project Assets & Final Exports")
 if st.session_state.final_mp4_path and os.path.exists(st.session_state.final_mp4_path):
     st.video(st.session_state.final_mp4_path)
     with open(st.session_state.final_mp4_path, "rb") as f:
-        st.download_button("⬇️ Download Final Movie MP4", data=f.read(), file_name=os.path.basename(st.session_state.final_mp4_path), mime="video/mp4", use_container_width=True)
+        st.download_button("⬇️ Download Final Movie MP4", data=f.read(), file_name=os.path.basename(st.session_state.final_mp4_path), mime="video/mp4")

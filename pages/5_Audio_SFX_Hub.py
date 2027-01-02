@@ -34,7 +34,7 @@ with tab_bgm:
     bp = generate_bgm_mood(sel_mood, duration=10.0)
     if bp and os.path.exists(bp):
         st.audio(bp)
-    if st.button("✅ Set as Active Project BGM", type="primary", use_container_width=True):
+    if st.button("✅ Set as Active Project BGM", type="primary"):
         st.session_state.bgm_mood = sel_mood
         st.session_state.bgm_custom_path = ""
         st.success(f"Active project BGM set to `{sel_mood}`!")
@@ -47,13 +47,13 @@ with tab_sfx:
         st.audio(sp)
     if st.session_state.scenes:
         target_sc = st.number_input("Assign to Scene #", 1, len(st.session_state.scenes), 1)
-        if st.button("✅ Assign SFX to Scene", type="primary", use_container_width=True):
+        if st.button("✅ Assign SFX to Scene", type="primary"):
             st.session_state.scenes[int(target_sc) - 1]["sfx"] = sel_sfx
             st.success(f"Assigned `{sel_sfx}` to Scene {int(target_sc)}!")
 
 with tab_social:
     q = st.text_input("Search YouTube / Shorts by Keyword", placeholder="e.g., cinematic rain ambience, epic orchestral no copyright")
-    if st.button("🔎 Search", type="primary", use_container_width=True) and q.strip():
+    if st.button("🔎 Search", type="primary") and q.strip():
         with st.spinner("Searching..."):
             try:
                 st.session_state["yt_results"] = search_youtube_ytdlp(q.strip(), max_results=6)
@@ -65,13 +65,13 @@ with tab_social:
             c1, c2 = st.columns([1, 2.2])
             with c1:
                 if item.get("thumbnail"):
-                    st.image(item["thumbnail"], use_container_width=True)
+                    st.image(item["thumbnail"])
             with c2:
                 st.markdown(f"**{item['title']}**")
                 st.caption(f"{item.get('uploader', 'Creator')} • {int(item.get('duration') or 0)}s")
                 b1, b2 = st.columns(2)
                 with b1:
-                    if st.button("🎬 Add Video to Project", key=f"yt_v_{idx}", use_container_width=True):
+                    if st.button("🎬 Add Video to Project", key=f"yt_v_{idx}"):
                         try:
                             vp = download_social_media(item["url"], media_kind="video", prefix=f"yt_{idx}")
                             st.session_state.scene_videos.append(vp)
@@ -79,7 +79,7 @@ with tab_social:
                         except Exception as exc:
                             st.error(str(exc))
                 with b2:
-                    if st.button("🎵 Use Audio as BGM", key=f"yt_a_{idx}", use_container_width=True):
+                    if st.button("🎵 Use Audio as BGM", key=f"yt_a_{idx}"):
                         try:
                             ap = download_social_media(item["url"], media_kind="audio", prefix=f"yt_a_{idx}")
                             st.session_state.bgm_custom_path = ap
@@ -91,7 +91,7 @@ with tab_social:
     direct_url = st.text_input("Or Paste Direct Social / YouTube URL", placeholder="https://www.youtube.com/watch?v=...")
     u1, u2 = st.columns(2)
     with u1:
-        if st.button("🎬 Download Video Clip", use_container_width=True) and direct_url.strip():
+        if st.button("🎬 Download Video Clip") and direct_url.strip():
             try:
                 vp = download_social_media(direct_url, media_kind="video", prefix="url_v")
                 st.session_state.scene_videos.append(vp)
@@ -99,7 +99,7 @@ with tab_social:
             except Exception as exc:
                 st.error(str(exc))
     with u2:
-        if st.button("🎵 Extract Audio as BGM", use_container_width=True) and direct_url.strip():
+        if st.button("🎵 Extract Audio as BGM") and direct_url.strip():
             try:
                 ap = download_social_media(direct_url, media_kind="audio", prefix="url_a")
                 st.session_state.bgm_custom_path = ap

@@ -88,22 +88,22 @@ with mon_col:
             hook_text=st.session_state.hook_text,
             hook_highlights=st.session_state.hook_highlights,
         )
-        st.image(pv, caption=f"Monitor ({ratio_str}) • Scene {cur_idx + 1}/{num_sc}", use_container_width=True)
+        st.image(pv, caption=f"Monitor ({ratio_str}) • Scene {cur_idx + 1}/{num_sc}")
 
         # Transport Bar
         t1, t2, t3 = st.columns(3)
         with t1:
-            if st.button("◀ Prev", disabled=(cur_idx == 0), use_container_width=True):
+            if st.button("◀ Prev", disabled=(cur_idx == 0)):
                 st.session_state.active_scene_idx = max(0, cur_idx - 1)
                 st.rerun()
         with t2:
-            if st.button("▶ Play Clip", use_container_width=True):
+            if st.button("▶ Play Clip"):
                 if cur_idx < len(st.session_state.scene_videos) and os.path.exists(st.session_state.scene_videos[cur_idx]):
                     st.session_state.preview_motion_mp4 = st.session_state.scene_videos[cur_idx]
                 else:
                     st.info("Animate this scene first in the '🎬 Animate Clip' tab below.")
         with t3:
-            if st.button("Next ▶", disabled=(cur_idx >= num_sc - 1), use_container_width=True):
+            if st.button("Next ▶", disabled=(cur_idx >= num_sc - 1)):
                 st.session_state.active_scene_idx = min(num_sc - 1, cur_idx + 1)
                 st.rerun()
 
@@ -133,7 +133,7 @@ with insp_col:
         # Export Final MP4 Button
         st.divider()
         ready_vids = [p for p in st.session_state.scene_videos if os.path.exists(p)]
-        if st.button(f"🎬 Export Final Movie MP4 ({len(ready_vids)}/{num_sc} clips ready)", type="primary", use_container_width=True):
+        if st.button(f"🎬 Export Final Movie MP4 ({len(ready_vids)}/{num_sc} clips ready)", type="primary"):
             if not ready_vids:
                 st.error("Generate & animate clips in the toolbar below first!")
             else:
@@ -179,7 +179,7 @@ with insp_col:
         if st.session_state.final_mp4_path and os.path.exists(st.session_state.final_mp4_path):
             st.video(st.session_state.final_mp4_path)
             with open(st.session_state.final_mp4_path, "rb") as f:
-                st.download_button("⬇️ Download Final MP4", data=f.read(), file_name=os.path.basename(st.session_state.final_mp4_path), mime="video/mp4", use_container_width=True)
+                st.download_button("⬇️ Download Final MP4", data=f.read(), file_name=os.path.basename(st.session_state.final_mp4_path), mime="video/mp4")
 
 # ==============================================================================
 # VISUAL HORIZONTAL TIMELINE STRIP
@@ -193,32 +193,32 @@ for i in range(num_sc):
         has_vo = i < len(st.session_state.audio_files) and os.path.exists(st.session_state.audio_files[i])
         icon = "🎬" if has_vid else ("🖼️" if has_img else "⬜")
         vo_tag = "🎙️" if has_vo else ""
-        if st.button(f"{'▶ ' if i == cur_idx else ''}{icon} S{i + 1} {vo_tag}", key=f"tl_s_{i}", type=("primary" if i == cur_idx else "secondary"), use_container_width=True):
+        if st.button(f"{'▶ ' if i == cur_idx else ''}{icon} S{i + 1} {vo_tag}", key=f"tl_s_{i}", type=("primary" if i == cur_idx else "secondary")):
             st.session_state.active_scene_idx = i
             st.rerun()
 
 act1, act2, act3, act4, act5 = st.columns(5)
 with act1:
-    if st.button("➕ Add Scene", use_container_width=True):
+    if st.button("➕ Add Scene"):
         scenes.append({"speaker": st.session_state.cast[0]["name"], "narration": "New scene line.", "emotion": "Dramatic", "visual": "Cinematic portrait", "motion": "Slow Push-In", "atmosphere": "None", "sfx": "None", "duration": 3.5, "trim_start": 0.0, "trim_end": 0.0})
         st.session_state.active_scene_idx = len(scenes) - 1
         st.rerun()
 with act2:
-    if st.button("📄 Duplicate", use_container_width=True):
+    if st.button("📄 Duplicate"):
         scenes.insert(cur_idx + 1, dict(sc))
         st.rerun()
 with act3:
-    if st.button("◀ Move Left", disabled=(cur_idx == 0), use_container_width=True):
+    if st.button("◀ Move Left", disabled=(cur_idx == 0)):
         scenes[cur_idx - 1], scenes[cur_idx] = scenes[cur_idx], scenes[cur_idx - 1]
         st.session_state.active_scene_idx = cur_idx - 1
         st.rerun()
 with act4:
-    if st.button("Move Right ▶", disabled=(cur_idx >= num_sc - 1), use_container_width=True):
+    if st.button("Move Right ▶", disabled=(cur_idx >= num_sc - 1)):
         scenes[cur_idx + 1], scenes[cur_idx] = scenes[cur_idx], scenes[cur_idx + 1]
         st.session_state.active_scene_idx = cur_idx + 1
         st.rerun()
 with act5:
-    if st.button("🗑️ Delete", disabled=(num_sc <= 1), use_container_width=True):
+    if st.button("🗑️ Delete", disabled=(num_sc <= 1)):
         scenes.pop(cur_idx)
         st.session_state.active_scene_idx = max(0, cur_idx - 1)
         st.rerun()
@@ -239,7 +239,7 @@ tab_img, tab_anim, tab_vo, tab_cap, tab_aud, tab_flt, tab_tr = st.tabs([
 with tab_img:
     ic1, ic2 = st.columns(2)
     with ic1:
-        if st.button(f"🖼️ Generate Image for Scene {cur_idx + 1}", use_container_width=True):
+        if st.button(f"🖼️ Generate Image for Scene {cur_idx + 1}"):
             os.makedirs("generated_keyframes", exist_ok=True)
             full_p, seed, ref_p = build_locked_image_prompt(sc.get("visual", ""), st.session_state.art_style_name, st.session_state.cast, sc.get("speaker", ""))
             with st.spinner("Generating locked character keyframe..."):
@@ -255,7 +255,7 @@ with tab_img:
                     st.success(f"Generated via {src}!")
                 st.rerun()
     with ic2:
-        if st.button("🚀 Batch Generate ALL Scene Images", type="primary", use_container_width=True):
+        if st.button("🚀 Batch Generate ALL Scene Images", type="primary"):
             os.makedirs("generated_keyframes", exist_ok=True)
             prog = st.progress(0.0)
             log = st.empty()
@@ -278,7 +278,7 @@ with tab_anim:
     st.session_state.use_ai_video = st.checkbox("Try Free AI Video (Google Veo 2.0 / HF Wan 2.1 / LTX-Video) before 2.5D Cinema Motion", value=st.session_state.use_ai_video)
     an1, an2 = st.columns(2)
     with an1:
-        if st.button("🎬 Animate ALL Scenes (AI Video + 2.5D Motion + Atmosphere)", type="primary", use_container_width=True):
+        if st.button("🎬 Animate ALL Scenes (AI Video + 2.5D Motion + Atmosphere)", type="primary"):
             if len(st.session_state.images) < num_sc or any(not os.path.exists(p) for p in st.session_state.images[:num_sc]):
                 st.error("Generate all scene images in '✨ Generate AI Image' first!")
             else:
@@ -310,7 +310,7 @@ with tab_anim:
                 log.success(f"Animated {len(new_vids)} clips! Click '🎬 Export Final Movie MP4' above.")
                 st.rerun()
     with an2:
-        if st.button(f"🗣️ Apply AI Lip-Sync to Scene {cur_idx + 1} (SadTalker)", use_container_width=True):
+        if st.button(f"🗣️ Apply AI Lip-Sync to Scene {cur_idx + 1} (SadTalker)"):
             face_p = st.session_state.images[cur_idx] if cur_idx < len(st.session_state.images) else ""
             aud_p = st.session_state.audio_files[cur_idx] if cur_idx < len(st.session_state.audio_files) else ""
             if not face_p or not aud_p:
@@ -332,7 +332,7 @@ with tab_vo:
     st.caption("Uses free Microsoft Edge Neural TTS (Hindi, Urdu, English, Kannada) and auto-syncs scene duration to voiceover + 0.3s.")
     v_keys = list(TTS_VOICES.keys())
     default_vo = st.selectbox("Default Narrator Voice (used if speaker has no assigned voice)", v_keys, index=0)
-    if st.button("🎙️ Generate All Scene Voiceovers & Auto-Sync Durations", type="primary", use_container_width=True):
+    if st.button("🎙️ Generate All Scene Voiceovers & Auto-Sync Durations", type="primary"):
         os.makedirs("generated_audio", exist_ok=True)
         cast_map = {c["name"]: c.get("voice", default_vo) for c in st.session_state.cast}
         prog = st.progress(0.0)
