@@ -49,6 +49,14 @@ FORMAT_PRESETS = {
 }
 
 ANIMATION_STYLES = {
+    "Ink & Charcoal Philosophy (Eye of Wisdom Style)": (
+        "High-contrast hand-drawn black ink stipple and charcoal illustration on textured off-white parchment, "
+        "dramatic surreal minimalism, cosmic hands, lone silhouetted figure, spiritual philosophy aesthetic, crisp ink lines, no text"
+    ),
+    "Epic Kannada Mythology / 3D Cinema": (
+        "Unreal Engine 5 epic Indian mythology 3D cinema, hyper-detailed ancient temples, divine golden aura, "
+        "dramatic storm clouds and rim lighting, volumetric fog, IMAX movie framing, ultra-sharp 8k, no text"
+    ),
     "Photorealistic AI Cinema Drama (Faceless / Vertical Series)": (
         "Photorealistic 35mm cinema film still, anamorphic shallow depth of field, moody dramatic studio lighting, "
         "sharp detail, realistic texture, luxury film set, 8k raw cinema look, no text, no watermarks"
@@ -746,27 +754,54 @@ def download_media_or_youtube(raw_url, media_kind="video", prefix="media"):
         import yt_dlp
 
         out_tmpl = os.path.join("uploaded_studio_media", f"{prefix}_social_{int(time.time())}.%(ext)s")
-        ydl_opts = {
-            "outtmpl": out_tmpl,
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-            "format": "best[ext=mp4][height<=720]/best[ext=mp4]/best"
-            if media_kind == "video"
-            else "bestaudio[ext=m4a]/bestaudio/best",
-        }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(cleaned, download=True)
-            downloaded_path = ydl.prepare_filename(info)
-            if not os.path.exists(downloaded_path):
-                base_p = os.path.splitext(downloaded_path)[0]
-                for ext in (".mp4", ".webm", ".mkv", ".m4a", ".mp3"):
-                    if os.path.exists(base_p + ext):
-                        downloaded_path = base_p + ext
-                        break
-            if os.path.exists(downloaded_path) and os.path.getsize(downloaded_path) > 4096:
-                return downloaded_path
-            raise RuntimeError("Social media download produced an empty file.")
+        if media_kind == "video":
+            attempts = [
+                {
+                    "format": "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[ext=mp4]/b",
+                    "merge_output_format": "mp4",
+                },
+                {
+                    "format": "bestvideo+bestaudio/best",
+                    "merge_output_format": "mp4",
+                    "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
+                },
+                {
+                    "format": "best",
+                    "extractor_args": {"youtube": {"player_client": ["ios", "android"]}},
+                },
+            ]
+        else:
+            attempts = [
+                {"format": "bestaudio[ext=m4a]/bestaudio/best"},
+                {"format": "bestaudio/best", "extractor_args": {"youtube": {"player_client": ["android", "web"]}}},
+            ]
+
+        last_err = None
+        for extra_opts in attempts:
+            ydl_opts = {
+                "outtmpl": out_tmpl,
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                "nocheckcertificate": True,
+                **extra_opts,
+            }
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(cleaned, download=True)
+                    downloaded_path = ydl.prepare_filename(info)
+                    if not os.path.exists(downloaded_path):
+                        base_p = os.path.splitext(downloaded_path)[0]
+                        for ext in (".mp4", ".webm", ".mkv", ".m4a", ".mp3"):
+                            if os.path.exists(base_p + ext):
+                                downloaded_path = base_p + ext
+                                break
+                    if os.path.exists(downloaded_path) and os.path.getsize(downloaded_path) > 4096:
+                        return downloaded_path
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise RuntimeError(f"Social media download failed: {last_err}")
 
     resp = requests.get(cleaned, headers={"User-Agent": "Mozilla/5.0"}, stream=True, timeout=60)
     if not resp.ok:
@@ -1043,14 +1078,7 @@ def build_25d_parallax_clip(
 
     overscan = 1.32
     cw, ch = int(round(target_w * overscan)), int(round(target_h * overscan))
-    fg_canvas = base_rgb.resize((cw, ch), resampling)
-    bg_canvas = fg_canvas.filter(ImageFilter.GaussianBlur(radius=9))
-
-    mask = Image.new("L", (cw, ch), 0)
-    mdraw = ImageDraw.Draw(mask)
-    mdraw.ellipse([int(cw * 0.16), int(ch * 0.12), int(cw * 0.84), int(ch * 0.86)], fill=255)
-    mask = mask.filter(ImageFilter.GaussianBlur(radius=int(min(cw, ch) * 0.14)))
-    layered_canvas = Image.composite(fg_canvas, bg_canvas, mask)
+    layered_canvas = base_rgb.resize((cw, ch), resampling)
 
     yy, xx = np.mgrid[0:target_h, 0:target_w].astype(np.float32)
     nx = (xx - target_w * 0.5) / max(1.0, target_w * 0.5)
@@ -1805,8 +1833,10 @@ def render_live_preview_frame(
     hook_text: str,
     hook_highlights: str,
 ) -> Image.Image:
-    pw = max(360, int(target_w * 0.5))
-    ph = max(360, int(target_h * 0.5))
+    # Keep crisp HD preview resolution instead of blurry 0.5x downscaling
+    scale_cap = min(1.0, 720.0 / max(1, min(target_w, target_h)))
+    pw = max(480, int(round(target_w * scale_cap)))
+    ph = max(480, int(round(target_h * scale_cap)))
     pil = ensure_exact_size(base_pil, pw, ph, bg_mode=bg_fit_mode)
     pil = apply_pil_effects(pil, brightness=brightness, contrast=contrast, saturation=saturation, blur_radius=blur_radius, video_fx=video_fx, sharpness=sharpness)
     return render_cinema_captions_and_hook(
@@ -2177,3 +2207,27 @@ def apply_ai_lipsync(
         errors.append(f"gradio_client: {exc}")
 
     return None, None, errors
+
+
+# --- PERSISTENT LOCAL KEY & GMAIL PROFILE STORE ---
+KEYS_FILE_PATH = ".studio_keys.json"
+
+
+def load_studio_keys() -> dict:
+    if os.path.exists(KEYS_FILE_PATH):
+        try:
+            with open(KEYS_FILE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_studio_keys(keys_dict: dict):
+    try:
+        with open(KEYS_FILE_PATH, "w", encoding="utf-8") as f:
+            json.dump(keys_dict, f, indent=2)
+    except Exception:
+        pass

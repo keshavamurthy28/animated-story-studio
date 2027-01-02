@@ -29,15 +29,24 @@ from studio_core import (
     extract_preview_source_image,
     generate_ai_keyframe_pooled,
     generate_true_ai_video_pooled,
+    load_studio_keys,
     render_final_video_pipeline,
     render_live_preview_frame,
     resolve_bgm_path,
     resolve_sfx_path,
     run_async,
+    save_studio_keys,
 )
 
 
 def init_studio_state():
+    saved_keys = load_studio_keys()
+    g1 = saved_keys.get("gemini_key_1") or _get_secret("GEMINI_API_KEY")
+    g2 = saved_keys.get("gemini_key_2") or _get_secret("GEMINI_API_KEY_2")
+    h1 = saved_keys.get("hf_token_1") or _get_secret("HF_TOKEN")
+    h2 = saved_keys.get("hf_token_2") or _get_secret("HF_TOKEN_2")
+    default_img_eng = "Gemini Image (Best Consistency)" if (g1 or g2) else "Pollinations (Free No-Key)"
+
     defaults = {
         "cast": copy.deepcopy(DEFAULT_CAST),
         "scenes": copy.deepcopy(DEFAULT_SCENES),
@@ -56,7 +65,7 @@ def init_studio_state():
         "editor_brightness": 1.0,
         "editor_contrast": 1.06,
         "editor_saturation": 1.08,
-        "editor_sharpness": 1.05,
+        "editor_sharpness": 1.12,
         "editor_blur": 0.0,
         "editor_video_fx": "None",
         "top_hook_enabled": True,
@@ -71,20 +80,22 @@ def init_studio_state():
         "bgm_duck_enabled": True,
         "bgm_duck_volume": 0.08,
         "sfx_volume": 0.55,
-        "img_engine_choice": "Gemini Image (Best Consistency)",
+        "img_engine_choice": default_img_eng,
         "vid_engine_choice": "Auto (Google Veo 2 -> HF Wan 2.1 -> Free Space -> 2.5D Motion)",
         "lock_character_enabled": True,
         "use_same_face_all_scenes": False,
         "shared_face_cast_name": DEFAULT_CAST[0]["name"],
         "preview_scene_idx": 0,
         "live_motion_preview_mp4": "",
-        "gemini_key_1": _get_secret("GEMINI_API_KEY"),
-        "gemini_key_2": _get_secret("GEMINI_API_KEY_2"),
-        "hf_token_1": _get_secret("HF_TOKEN"),
-        "hf_token_2": _get_secret("HF_TOKEN_2"),
-        "cf_account_id": _get_secret("CF_ACCOUNT_ID"),
-        "cf_api_token": _get_secret("CF_API_TOKEN"),
-        "fal_key": _get_secret("FAL_KEY"),
+        "gmail_1": saved_keys.get("gmail_1", ""),
+        "gmail_2": saved_keys.get("gmail_2", ""),
+        "gemini_key_1": g1,
+        "gemini_key_2": g2,
+        "hf_token_1": h1,
+        "hf_token_2": h2,
+        "cf_account_id": saved_keys.get("cf_account_id") or _get_secret("CF_ACCOUNT_ID"),
+        "cf_api_token": saved_keys.get("cf_api_token") or _get_secret("CF_API_TOKEN"),
+        "fal_key": saved_keys.get("fal_key") or _get_secret("FAL_KEY"),
         "gen_batch_id": 0,
         "undo_stack": [],
         "redo_stack": [],
@@ -155,14 +166,14 @@ def render_studio_css():
             font-weight: 800; font-size: 11px; padding: 3px 10px; border-radius: 999px; letter-spacing: 0.4px;
         }
         .stButton > button {
-            border-radius: 10px; padding: 0.4rem 0.65rem; font-weight: 600; min-height: 38px;
+            border-radius: 8px; padding: 0.25rem 0.5rem; font-weight: 600; min-height: 31px; font-size: 12.5px;
         }
         .stTabs [data-baseweb="tab-list"] {
-            gap: 6px; background: #121622; padding: 6px; border-radius: 12px; border: 1px solid #272e40;
+            gap: 4px; background: #121622; padding: 4px; border-radius: 10px; border: 1px solid #272e40;
             overflow-x: auto;
         }
         .stTabs [data-baseweb="tab"] {
-            border-radius: 8px; padding: 6px 12px; font-weight: 600; font-size: 13px;
+            border-radius: 7px; padding: 4px 10px; font-weight: 600; font-size: 12.5px;
         }
         @media (max-width: 768px) {
             .inshot-topbar { padding: 10px 12px; }
@@ -694,17 +705,31 @@ def render_inshot_studio(key_prefix: str, width: int, height: int, keys: dict, o
         st.session_state.transition_dur = st.slider("Transition Speed (sec)", 0.2, 0.8, st.session_state.transition_dur, 0.05, key=f"{key_prefix}_dk_trd")
 
     with t_keys:
-        st.markdown("#### 🔑 Connect Your 2 Gmail IDs + Free AI Video Creators")
-        st.info(
-            "1. Open **Google AI Studio** (`https://aistudio.google.com/apikey`) with **Gmail #1** → Create Free API Key → Paste below.\n"
-            "2. Switch to **Gmail #2** in Google AI Studio → Create Free API Key → Paste below (gives **2x free Gemini Image & Veo 2.0 Video** quota!).\n"
-            "3. Optional: Get a free **Hugging Face Token** (`https://huggingface.co/settings/tokens`) for **Wan 2.1 Video** & **SadTalker Lip-Sync**."
+        st.markdown("#### 🔑 Connect Your 2 Gmail IDs (Saved Permanently Once Entered)")
+        st.caption(
+            "Google requires creating your free API key once at `aistudio.google.com/apikey` (it cannot be minted automatically by email). "
+            "Paste each key once below and click **💾 Save Keys Permanently**—you will never need to re-enter them."
         )
         k1, k2 = st.columns(2)
         with k1:
+            st.session_state.gmail_1 = st.text_input("Gmail #1", value=st.session_state.gmail_1, placeholder="yourname1@gmail.com", key=f"{key_prefix}_dk_gm1")
             st.session_state.gemini_key_1 = st.text_input("Gemini Key #1 (Gmail 1)", value=st.session_state.gemini_key_1, type="password", key=f"{key_prefix}_dk_gk1")
             st.session_state.hf_token_1 = st.text_input("HF Token #1", value=st.session_state.hf_token_1, type="password", key=f"{key_prefix}_dk_hf1")
         with k2:
+            st.session_state.gmail_2 = st.text_input("Gmail #2", value=st.session_state.gmail_2, placeholder="yourname2@gmail.com", key=f"{key_prefix}_dk_gm2")
             st.session_state.gemini_key_2 = st.text_input("Gemini Key #2 (Gmail 2)", value=st.session_state.gemini_key_2, type="password", key=f"{key_prefix}_dk_gk2")
             st.session_state.hf_token_2 = st.text_input("HF Token #2", value=st.session_state.hf_token_2, type="password", key=f"{key_prefix}_dk_hf2")
         st.session_state.fal_key = st.text_input("fal.ai Key (Optional for SadTalker / Wan)", value=st.session_state.fal_key, type="password", key=f"{key_prefix}_dk_fal")
+        if st.button("💾 Save Keys Permanently (Auto-Load Next Time)", type="primary", key=f"{key_prefix}_dk_save_keys", use_container_width=True):
+            save_studio_keys({
+                "gmail_1": st.session_state.gmail_1,
+                "gmail_2": st.session_state.gmail_2,
+                "gemini_key_1": st.session_state.gemini_key_1,
+                "gemini_key_2": st.session_state.gemini_key_2,
+                "hf_token_1": st.session_state.hf_token_1,
+                "hf_token_2": st.session_state.hf_token_2,
+                "cf_account_id": st.session_state.cf_account_id,
+                "cf_api_token": st.session_state.cf_api_token,
+                "fal_key": st.session_state.fal_key,
+            })
+            st.success("Saved! Your keys will now auto-load on every page and restart.")

@@ -1,0 +1,9 @@
+.studio_keys.json
+__pycache__/
+pages/__pycache__/
+generated_keyframes/
+generated_videos/
+generated_audio/
+uploaded_studio_media/
+final_exports/
+saved_stories/
