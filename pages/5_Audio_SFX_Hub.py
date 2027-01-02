@@ -10,7 +10,7 @@ from studio_core import (
     generate_sfx_file,
     search_youtube_ytdlp,
 )
-from studio_ui import init_studio_state, render_sidebar, render_studio_css
+from studio_ui import button_selector, init_studio_state, render_sidebar, render_studio_css
 
 init_studio_state()
 render_studio_css()
@@ -30,7 +30,12 @@ tab_bgm, tab_sfx, tab_social = st.tabs(["🎵 Background Music Moods", "💥 Fre
 
 with tab_bgm:
     moods = [m for m in BGM_MOODS.keys() if m != "None"]
-    sel_mood = st.selectbox("Choose Royalty-Free Mood", moods, index=0)
+    if "hub_mood" not in st.session_state:
+        st.session_state.hub_mood = moods[0]
+    sel_mood = button_selector("Choose Royalty-Free Mood", moods, st.session_state.hub_mood, "hub_mbtn", cols=3)
+    if sel_mood != st.session_state.hub_mood:
+        st.session_state.hub_mood = sel_mood
+        st.rerun()
     bp = generate_bgm_mood(sel_mood, duration=10.0)
     if bp and os.path.exists(bp):
         st.audio(bp)
@@ -41,15 +46,26 @@ with tab_bgm:
 
 with tab_sfx:
     sfxs = [s for s in SFX_LIBRARY.keys() if s != "None"]
-    sel_sfx = st.selectbox("Choose Sound Effect", sfxs, index=0)
+    if "hub_sfx" not in st.session_state:
+        st.session_state.hub_sfx = sfxs[0]
+    sel_sfx = button_selector("Choose Sound Effect", sfxs, st.session_state.hub_sfx, "hub_sbtn", cols=3)
+    if sel_sfx != st.session_state.hub_sfx:
+        st.session_state.hub_sfx = sel_sfx
+        st.rerun()
     sp = generate_sfx_file(sel_sfx)
     if sp and os.path.exists(sp):
         st.audio(sp)
     if st.session_state.scenes:
-        target_sc = st.number_input("Assign to Scene #", 1, len(st.session_state.scenes), 1)
+        sc_lbls = [f"Scene {i + 1}" for i in range(len(st.session_state.scenes))]
+        if "hub_sc" not in st.session_state or st.session_state.hub_sc not in sc_lbls:
+            st.session_state.hub_sc = sc_lbls[0]
+        chosen_sc = button_selector("Assign to Scene", sc_lbls, st.session_state.hub_sc, "hub_scbtn", cols=4)
+        if chosen_sc != st.session_state.hub_sc:
+            st.session_state.hub_sc = chosen_sc
+            st.rerun()
         if st.button("✅ Assign SFX to Scene", type="primary"):
-            st.session_state.scenes[int(target_sc) - 1]["sfx"] = sel_sfx
-            st.success(f"Assigned `{sel_sfx}` to Scene {int(target_sc)}!")
+            st.session_state.scenes[sc_lbls.index(st.session_state.hub_sc)]["sfx"] = sel_sfx
+            st.success(f"Assigned `{sel_sfx}` to {st.session_state.hub_sc}!")
 
 with tab_social:
     q = st.text_input("Search YouTube / Shorts by Keyword", placeholder="e.g., cinematic rain ambience, epic orchestral no copyright")

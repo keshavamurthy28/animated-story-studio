@@ -12,6 +12,7 @@ from studio_core import (
     STORY_GENRES,
     TTS_VOICES,
     WRITING_MODES,
+    analyze_frame_to_character_and_place,
     delete_project_json,
     download_social_media,
     extract_frames_from_video,
@@ -22,7 +23,7 @@ from studio_core import (
     load_project_json,
     save_story_to_genre_library,
 )
-from studio_ui import init_studio_state, render_sidebar, render_studio_css
+from studio_ui import button_selector, init_studio_state, render_sidebar, render_studio_css
 
 init_studio_state()
 render_studio_css()
@@ -32,34 +33,37 @@ st.markdown(
     """
     <div class="inshot-header">
         <div><span class="inshot-badge">STEP 1 • STORY, CAST & BOOK WRITER</span> <span style="font-weight:700;font-size:17px;margin-left:8px;">📝 Story & Cast Writer</span></div>
-        <span style="font-size:12px;">One-Liner • URL Character Extractor • Cast Lock • Book & Movie Novel Library</span>
+        <span style="font-size:12px;">Open-Ended Director • URL Character/Place Analyzer • Cast Lock • Book & Movie Writer</span>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-tab_quick, tab_novel = st.tabs(["⚡ Quick Story, URL Extractor & Cast Lock", "📖 Book, Novel & Movie Writer (Genre Library)"])
+tab_quick, tab_novel = st.tabs(["⚡ Story, URL Extractor & Cast Lock", "📖 Book, Novel & Movie Writer (Genre Library)"])
 
 with tab_quick:
-    c1, c2, c3 = st.columns([1.6, 1.4, 1.2])
-    with c1:
-        st.session_state.project_name = st.text_input("Project Title", value=st.session_state.project_name)
-    with c2:
-        genre_keys = list(GENRE_PRESETS.keys())
-        g_idx = genre_keys.index(st.session_state.genre_name) if st.session_state.genre_name in genre_keys else 0
-        st.session_state.genre_name = st.selectbox("Genre Preset", genre_keys, index=g_idx)
-    with c3:
-        style_keys = list(ART_STYLES.keys())
-        s_idx = style_keys.index(st.session_state.art_style_name) if st.session_state.art_style_name in style_keys else 0
-        st.session_state.art_style_name = st.selectbox("Art Style", style_keys, index=s_idx)
+    st.session_state.project_name = st.text_input("Project Title", value=st.session_state.project_name)
+
+    genre_keys = list(GENRE_PRESETS.keys())
+    g_short = {k: k.split(":")[0].strip() for k in genre_keys}
+    new_g = button_selector("Optional Quick-Starter Genre (Or write any custom idea below)", genre_keys, st.session_state.genre_name, "p1_genre", cols=3, short_labels=g_short)
+    if new_g != st.session_state.genre_name:
+        st.session_state.genre_name = new_g
+        st.rerun()
+
+    style_keys = list(ART_STYLES.keys())
+    new_st = button_selector("Art Style", style_keys, st.session_state.art_style_name, "p1_style", cols=3)
+    if new_st != st.session_state.art_style_name:
+        st.session_state.art_style_name = new_st
+        st.rerun()
 
     one_liner = st.text_area(
-        "One-Liner Story Concept",
+        "Your Custom Story Idea / Place / Scenario (No Limits — describe any world, characters & twists)",
         value=GENRE_PRESETS[st.session_state.genre_name]["one_liner"],
-        height=68,
-        placeholder="e.g., A humble bakery girl spills coffee on a billionaire CEO...",
+        height=72,
+        placeholder="e.g., Scene 1: Rainy Bangalore street at night, Arjun meets Maya. Scene 2: Ancient temple...",
     )
-    num_scenes = st.slider("Number of Scenes", 2, 8, len(st.session_state.scenes))
+    num_scenes = st.slider("Number of Scenes", 2, 10, len(st.session_state.scenes))
 
     b1, b2 = st.columns(2)
     with b1:
@@ -93,11 +97,10 @@ with tab_quick:
             st.session_state.active_scene_idx = 0
             st.success("Preset loaded! Open Page 2 (Visual & AI Video Studio) next.")
 
-    # --- URL CHARACTER & SCENE FRAME EXTRACTOR ---
-    with st.expander("🌐 Extract Character Photos & Scene Images from YouTube / Social URL", expanded=False):
-        st.caption("Paste any YouTube / Shorts / social video URL to extract crisp character & scene frames directly into your Cast Lock or Scene Keyframes.")
-        url_in = st.text_input("Video URL", placeholder="https://www.youtube.com/watch?v=...", key="url_ext_in")
-        if st.button("🎞️ Download & Extract 4 Character/Scene Frames") and url_in.strip():
+    # --- URL / VIDEO CHARACTER & BACKGROUND EXTRACTOR ---
+    with st.expander("🌐 Extract Characters & Backgrounds from Video / URL (Auto-Analyze with Gemini Vision)", expanded=False):
+        url_in = st.text_input("YouTube / Social Video URL", placeholder="https://www.youtube.com/watch?v=...", key="url_ext_in")
+        if st.button("🎞️ Download & Extract 4 Frames") and url_in.strip():
             with st.spinner("Downloading video & extracting frames..."):
                 try:
                     vp = download_social_media(url_in.strip(), media_kind="video", prefix="char_src")
@@ -113,8 +116,8 @@ with tab_quick:
             for fi, fp in enumerate(ext_frames):
                 if os.path.exists(fp):
                     with f_cols[fi]:
-                        st.image(fp, caption=f"Frame {fi + 1}")
-                        if st.button("Set as Char Ref", key=f"set_cref_{fi}"):
+                        st.image(fp, caption=f"Frame {fi + 1}", use_container_width=True)
+                        if st.button("Set Char Ref", key=f"set_cref_{fi}"):
                             st.session_state.cast[0]["ref_photo"] = fp
                             st.success("Set as Character #1 Reference!")
                         if st.button("Use in Scene", key=f"use_sc_{fi}"):
@@ -122,6 +125,20 @@ with tab_quick:
                                 st.session_state.images.append("")
                             st.session_state.images[fi] = fp
                             st.success(f"Added to Scene {fi + 1}!")
+                        if st.button("✨ Auto-Describe", key=f"ana_{fi}"):
+                            info = analyze_frame_to_character_and_place(fp, g_pool)
+                            if info:
+                                st.session_state.cast[0]["name"] = info.get("character_name", st.session_state.cast[0]["name"])
+                                st.session_state.cast[0]["face"] = info.get("face", st.session_state.cast[0]["face"])
+                                st.session_state.cast[0]["outfit"] = info.get("outfit", st.session_state.cast[0]["outfit"])
+                                st.session_state.cast[0]["ref_photo"] = fp
+                                if st.session_state.scenes:
+                                    st.session_state.scenes[0]["place"] = info.get("place", "")
+                                    st.session_state.scenes[0]["emotion"] = info.get("emotion", "Dramatic")
+                                st.success("Extracted Character & Background into Cast Sheet!")
+                                st.rerun()
+                            else:
+                                st.warning("Add a free Gemini key in Settings to auto-analyze frames.")
 
     st.divider()
     st.markdown("### 🎭 Character Consistency Sheet (Cast Lock)")
@@ -137,6 +154,8 @@ with tab_quick:
         })
         st.rerun()
 
+    v_keys = list(TTS_VOICES.keys())
+    v_short = {k: k.replace("English ", "EN ").replace("Kannada ", "KN ").replace("Hindi ", "HI ").replace("Urdu ", "UR ") for k in v_keys}
     for c_i, member in enumerate(st.session_state.cast):
         with st.expander(f"Character {c_i + 1}: {member['name']} (Seed: {member.get('style_seed', 101)})", expanded=(c_i == 0)):
             cc1, cc2, cc3 = st.columns([1.2, 1.8, 1.0])
@@ -147,9 +166,6 @@ with tab_quick:
             with cc2:
                 member["face"] = st.text_input("Face & Hair Description", value=member.get("face", ""), key=f"c_face_{c_i}")
                 member["outfit"] = st.text_input("Locked Outfit", value=member.get("outfit", ""), key=f"c_out_{c_i}")
-                v_keys = list(TTS_VOICES.keys())
-                v_idx = v_keys.index(member.get("voice")) if member.get("voice") in v_keys else 0
-                member["voice"] = st.selectbox("Character Voice", v_keys, index=v_idx, key=f"c_v_{c_i}")
             with cc3:
                 ref_up = st.file_uploader("Reference Face Photo", type=["png", "jpg", "jpeg", "webp"], key=f"c_ref_{c_i}")
                 if ref_up is not None:
@@ -158,7 +174,12 @@ with tab_quick:
                     Image.open(ref_up).convert("RGB").save(rp)
                     member["ref_photo"] = rp
                 if member.get("ref_photo") and os.path.exists(member["ref_photo"]):
-                    st.image(member["ref_photo"], width=110)
+                    st.image(member["ref_photo"], width=100)
+
+            new_v = button_selector("Character Voice", v_keys, member.get("voice", v_keys[0]), f"c_vbtn_{c_i}", cols=3, short_labels=v_short)
+            if new_v != member.get("voice"):
+                member["voice"] = new_v
+                st.rerun()
 
     st.divider()
     st.markdown(f"### 📜 Scene Breakdown ({len(st.session_state.scenes)} Scenes)")
@@ -175,11 +196,16 @@ with tab_novel:
         st.session_state.novel_chapters = [{"title": "Chapter 1", "genre": "Thriller / Suspense", "mode": "Book / Novel Chapter", "content": "The rain had not stopped since midnight."}]
     if "novel_active_idx" not in st.session_state:
         st.session_state.novel_active_idx = 0
+    if "nv_flt" not in st.session_state:
+        st.session_state.nv_flt = "All"
 
     with st.expander("📂 Saved Stories Library (Organized by Genre)", expanded=False):
         st.caption(f"Saved in `{os.path.abspath(STORIES_ROOT_DIR)}` organized by genre.")
-        flt = st.selectbox("Filter by Genre", ["All"] + list(STORY_GENRES.keys()), key="nv_flt")
-        for s_i, it in enumerate(list_saved_stories_by_genre(flt)):
+        new_flt = button_selector("Filter by Genre", ["All"] + list(STORY_GENRES.keys()), st.session_state.nv_flt, "nv_flt_btn", cols=3)
+        if new_flt != st.session_state.nv_flt:
+            st.session_state.nv_flt = new_flt
+            st.rerun()
+        for s_i, it in enumerate(list_saved_stories_by_genre(st.session_state.nv_flt)):
             c_a, c_b, c_c = st.columns([2.4, 0.8, 0.8])
             with c_a:
                 st.markdown(f"**{it['title']}** • `{it['genre']}` ({it['chapters']} ch, {it['words']} words)")
@@ -211,18 +237,26 @@ with tab_novel:
             st.session_state.novel_active_idx = len(st.session_state.novel_chapters) - 1
             st.rerun()
 
-    ch_idx = st.selectbox("Active Chapter", range(len(st.session_state.novel_chapters)), index=min(st.session_state.novel_active_idx, len(st.session_state.novel_chapters) - 1), format_func=lambda i: st.session_state.novel_chapters[i]["title"])
-    st.session_state.novel_active_idx = ch_idx
-    ch = st.session_state.novel_chapters[ch_idx]
+    ch_labels = [f"Ch {i + 1}: {c['title'][:18]}" for i, c in enumerate(st.session_state.novel_chapters)]
+    cur_ch_lbl = ch_labels[min(st.session_state.novel_active_idx, len(ch_labels) - 1)]
+    chosen_ch_lbl = button_selector("Active Chapter", ch_labels, cur_ch_lbl, "nv_ch_btn", cols=4)
+    ch_idx = ch_labels.index(chosen_ch_lbl)
+    if ch_idx != st.session_state.novel_active_idx:
+        st.session_state.novel_active_idx = ch_idx
+        st.rerun()
 
-    g1, g2, g3 = st.columns(3)
-    with g1:
-        ch["title"] = st.text_input("Chapter Heading", value=ch["title"], key=f"nv_cht_{ch_idx}")
-    with g2:
-        gk_list = list(STORY_GENRES.keys())
-        ch["genre"] = st.selectbox("Genre", gk_list, index=gk_list.index(ch["genre"]) if ch["genre"] in gk_list else 0, key=f"nv_chg_{ch_idx}")
-    with g3:
-        ch["mode"] = st.selectbox("Format", WRITING_MODES, index=WRITING_MODES.index(ch["mode"]) if ch["mode"] in WRITING_MODES else 0, key=f"nv_chm_{ch_idx}")
+    ch = st.session_state.novel_chapters[ch_idx]
+    ch["title"] = st.text_input("Chapter Heading", value=ch["title"], key=f"nv_cht_{ch_idx}")
+
+    new_chg = button_selector("Genre", list(STORY_GENRES.keys()), ch["genre"], f"nv_chg_{ch_idx}", cols=4)
+    if new_chg != ch["genre"]:
+        ch["genre"] = new_chg
+        st.rerun()
+
+    new_chm = button_selector("Writing Format", WRITING_MODES, ch["mode"], f"nv_chm_{ch_idx}", cols=3)
+    if new_chm != ch["mode"]:
+        ch["mode"] = new_chm
+        st.rerun()
 
     ch["content"] = st.text_area("✍️ Keep Writing Your Story / Script", value=ch["content"], height=260, key=f"nv_chc_{ch_idx}")
     hint = st.text_input("Direction for what happens next (Optional)", key=f"nv_h_{ch_idx}")

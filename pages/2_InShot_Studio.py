@@ -5,15 +5,16 @@ import streamlit as st
 from PIL import Image
 
 from studio_core import (
-    ART_STYLES,
     ATMOSPHERE_OVERLAYS,
     BGM_MOODS,
     CAMERA_MOTIONS,
+    EMOTION_CHOICES,
     FILTER_PRESETS,
     FORMAT_PRESETS,
     SFX_LIBRARY,
     TRANSITION_PRESETS,
     TTS_VOICES,
+    VIDEO_MODES,
     animate_scene_clip,
     apply_ai_lipsync,
     apply_atmosphere_overlay,
@@ -27,7 +28,7 @@ from studio_core import (
     render_captions_and_hook,
     render_final_movie,
 )
-from studio_ui import init_studio_state, render_sidebar, render_studio_css
+from studio_ui import button_selector, init_studio_state, render_sidebar, render_studio_css
 
 init_studio_state()
 render_studio_css()
@@ -37,7 +38,7 @@ st.markdown(
     """
     <div class="inshot-header">
         <div><span class="inshot-badge">STEP 2 & 3 • INSHOT STUDIO</span> <span style="font-weight:700;font-size:17px;margin-left:8px;">🎬 Visual & AI Video Studio</span></div>
-        <span style="font-size:12px;">Preview Monitor + Scene Inspector + Timeline Strip + InShot Tool Dock</span>
+        <span style="font-size:12px;">Zero Dropdowns • Monitor + Inspector + Timeline Strip + InShot Tool Dock</span>
     </div>
     """,
     unsafe_allow_html=True,
@@ -56,16 +57,14 @@ mon_col, insp_col = st.columns([1.05, 1.35])
 
 with mon_col:
     with st.container(border=True):
-        # Aspect Ratio Quick Toggle
         fmt_keys = list(FORMAT_PRESETS.keys())
-        f_idx = fmt_keys.index(st.session_state.format_preset) if st.session_state.format_preset in fmt_keys else 0
-        new_fmt = st.selectbox("Aspect Ratio", fmt_keys, index=f_idx, label_visibility="collapsed")
+        fmt_short = {"9:16 Reels / Shorts": "📱 9:16", "16:9 YouTube / Movie": "📺 16:9", "1:1 Square Post": "🟦 1:1", "4:5 Portrait Feed": "🖼️ 4:5"}
+        new_fmt = button_selector("", fmt_keys, st.session_state.format_preset, "p2_fmt", cols=4, short_labels=fmt_short)
         if new_fmt != st.session_state.format_preset:
             st.session_state.format_preset = new_fmt
             st.rerun()
         w, h, ratio_str = FORMAT_PRESETS[st.session_state.format_preset]
 
-        # Live Preview Image
         if cur_idx < len(st.session_state.images) and os.path.exists(st.session_state.images[cur_idx]):
             with Image.open(st.session_state.images[cur_idx]) as im:
                 base_pil = im.convert("RGB")
@@ -88,9 +87,8 @@ with mon_col:
             hook_text=st.session_state.hook_text,
             hook_highlights=st.session_state.hook_highlights,
         )
-        st.image(pv, caption=f"Monitor ({ratio_str}) • Scene {cur_idx + 1}/{num_sc}")
+        st.image(pv, caption=f"Monitor ({ratio_str}) • Scene {cur_idx + 1}/{num_sc}", use_container_width=True)
 
-        # Transport Bar
         t1, t2, t3 = st.columns(3)
         with t1:
             if st.button("◀ Prev", disabled=(cur_idx == 0)):
@@ -101,7 +99,7 @@ with mon_col:
                 if cur_idx < len(st.session_state.scene_videos) and os.path.exists(st.session_state.scene_videos[cur_idx]):
                     st.session_state.preview_motion_mp4 = st.session_state.scene_videos[cur_idx]
                 else:
-                    st.info("Animate this scene first in the '🎬 Animate Clip' tab below.")
+                    st.info("Animate this scene first in '🎬 Animate Clip' below.")
         with t3:
             if st.button("Next ▶", disabled=(cur_idx >= num_sc - 1)):
                 st.session_state.active_scene_idx = min(num_sc - 1, cur_idx + 1)
@@ -114,26 +112,35 @@ with insp_col:
     with st.container(border=True):
         st.markdown(f"#### 🎛️ Scene {cur_idx + 1} Inspector")
         cast_names = [c["name"] for c in st.session_state.cast] or ["Narrator"]
-        cur_sp = sc.get("speaker", cast_names[0])
-        sp_idx = cast_names.index(cur_sp) if cur_sp in cast_names else 0
-        sc["speaker"] = st.selectbox("Character / Speaker", cast_names, index=sp_idx, key=f"in_sp_{cur_idx}")
-        sc["narration"] = st.text_area("Dialogue / Narration", value=sc.get("narration", ""), height=70, key=f"in_nar_{cur_idx}")
-        sc["visual"] = st.text_area("Visual Scene Prompt", value=sc.get("visual", ""), height=70, key=f"in_vis_{cur_idx}")
+        new_sp = button_selector("Speaking Character", cast_names, sc.get("speaker", cast_names[0]), f"in_sp_{cur_idx}", cols=3)
+        if new_sp != sc.get("speaker"):
+            sc["speaker"] = new_sp
+            st.rerun()
 
-        m_c1, m_c2, m_c3 = st.columns(3)
-        with m_c1:
-            cm_idx = CAMERA_MOTIONS.index(sc.get("motion")) if sc.get("motion") in CAMERA_MOTIONS else 0
-            sc["motion"] = st.selectbox("Camera Motion", CAMERA_MOTIONS, index=cm_idx, key=f"in_mot_{cur_idx}")
-        with m_c2:
-            at_idx = ATMOSPHERE_OVERLAYS.index(sc.get("atmosphere")) if sc.get("atmosphere") in ATMOSPHERE_OVERLAYS else 0
-            sc["atmosphere"] = st.selectbox("Atmosphere", ATMOSPHERE_OVERLAYS, index=at_idx, key=f"in_atm_{cur_idx}")
-        with m_c3:
-            sc["duration"] = st.number_input("Duration (s)", 1.5, 15.0, float(sc.get("duration", 4.0)), 0.5, key=f"in_dur_{cur_idx}")
+        sc["narration"] = st.text_area("Dialogue / Narration", value=sc.get("narration", ""), height=66, key=f"in_nar_{cur_idx}")
+        sc["place"] = st.text_input("Place / Location & Lighting (Optional)", value=sc.get("place", ""), placeholder="e.g., Rainy neon street at night, ancient palace hall...", key=f"in_pl_{cur_idx}")
+        sc["visual"] = st.text_area("Visual Scene Prompt", value=sc.get("visual", ""), height=66, key=f"in_vis_{cur_idx}")
 
-        # Export Final MP4 Button
+        new_emo = button_selector("Character Emotion / Expression", EMOTION_CHOICES, sc.get("emotion", "Dramatic"), f"in_emo_{cur_idx}", cols=4)
+        if new_emo != sc.get("emotion"):
+            sc["emotion"] = new_emo
+            st.rerun()
+
+        new_mot = button_selector("Camera Motion", CAMERA_MOTIONS, sc.get("motion", "Slow Push-In"), f"in_mot_{cur_idx}", cols=3)
+        if new_mot != sc.get("motion"):
+            sc["motion"] = new_mot
+            st.rerun()
+
+        new_atm = button_selector("Atmosphere Overlay", ATMOSPHERE_OVERLAYS, sc.get("atmosphere", "None"), f"in_atm_{cur_idx}", cols=3)
+        if new_atm != sc.get("atmosphere"):
+            sc["atmosphere"] = new_atm
+            st.rerun()
+
+        sc["duration"] = st.number_input("Scene Duration (sec)", 1.5, 15.0, float(sc.get("duration", 4.0)), 0.5, key=f"in_dur_{cur_idx}")
+
         st.divider()
         ready_vids = [p for p in st.session_state.scene_videos if os.path.exists(p)]
-        if st.button(f"🎬 Export Final Movie MP4 ({len(ready_vids)}/{num_sc} clips ready)", type="primary"):
+        if st.button(f"🎬 Export Final Movie MP4 ({len(ready_vids)}/{num_sc} clips)", type="primary"):
             if not ready_vids:
                 st.error("Generate & animate clips in the toolbar below first!")
             else:
@@ -200,7 +207,7 @@ for i in range(num_sc):
 act1, act2, act3, act4, act5 = st.columns(5)
 with act1:
     if st.button("➕ Add Scene"):
-        scenes.append({"speaker": st.session_state.cast[0]["name"], "narration": "New scene line.", "emotion": "Dramatic", "visual": "Cinematic portrait", "motion": "Slow Push-In", "atmosphere": "None", "sfx": "None", "duration": 3.5, "trim_start": 0.0, "trim_end": 0.0})
+        scenes.append({"speaker": st.session_state.cast[0]["name"], "narration": "New scene line.", "emotion": "Dramatic", "place": "", "visual": "Cinematic portrait", "motion": "Slow Push-In", "atmosphere": "None", "sfx": "None", "duration": 3.5, "trim_start": 0.0, "trim_end": 0.0})
         st.session_state.active_scene_idx = len(scenes) - 1
         st.rerun()
 with act2:
@@ -239,9 +246,12 @@ tab_img, tab_anim, tab_vo, tab_cap, tab_aud, tab_flt, tab_tr = st.tabs([
 with tab_img:
     ic1, ic2 = st.columns(2)
     with ic1:
-        if st.button(f"🖼️ Generate Image for Scene {cur_idx + 1}"):
+        if st.button(f"🖼️ Generate Image (Scene {cur_idx + 1})"):
             os.makedirs("generated_keyframes", exist_ok=True)
-            full_p, seed, ref_p = build_locked_image_prompt(sc.get("visual", ""), st.session_state.art_style_name, st.session_state.cast, sc.get("speaker", ""))
+            full_p, seed, ref_p = build_locked_image_prompt(
+                sc.get("visual", ""), st.session_state.art_style_name, st.session_state.cast,
+                sc.get("speaker", ""), emotion=sc.get("emotion", ""), place=sc.get("place", ""),
+            )
             with st.spinner("Generating locked character keyframe..."):
                 pil_im, src, errs = generate_scene_keyframe(full_p, w, h, gemini_keys=g_pool, hf_tokens=h_pool, ref_photo_path=ref_p, seed=seed + cur_idx)
                 kf_p = os.path.join("generated_keyframes", f"kf_{cur_idx}_{int(time.time())}.png")
@@ -262,7 +272,10 @@ with tab_img:
             new_imgs = []
             for i, s_item in enumerate(scenes):
                 log.info(f"Scene {i + 1}/{num_sc}: Generating AI keyframe...")
-                full_p, seed, ref_p = build_locked_image_prompt(s_item.get("visual", ""), st.session_state.art_style_name, st.session_state.cast, s_item.get("speaker", ""))
+                full_p, seed, ref_p = build_locked_image_prompt(
+                    s_item.get("visual", ""), st.session_state.art_style_name, st.session_state.cast,
+                    s_item.get("speaker", ""), emotion=s_item.get("emotion", ""), place=s_item.get("place", ""),
+                )
                 pil_im, src, errs = generate_scene_keyframe(full_p, w, h, gemini_keys=g_pool, hf_tokens=h_pool, ref_photo_path=ref_p, seed=seed + i)
                 kf_p = os.path.join("generated_keyframes", f"kf_{i}_{int(time.time())}.png")
                 pil_im.save(kf_p)
@@ -275,10 +288,18 @@ with tab_img:
             st.rerun()
 
 with tab_anim:
-    st.session_state.use_ai_video = st.checkbox("Try Free AI Video (Google Veo 2.0 / HF Wan 2.1 / LTX-Video) before 2.5D Cinema Motion", value=st.session_state.use_ai_video)
+    new_vm = button_selector("Creation Mode", VIDEO_MODES, st.session_state.video_mode, "p2_vmode", cols=4)
+    if new_vm != st.session_state.video_mode:
+        st.session_state.video_mode = new_vm
+        st.rerun()
+
+    st.session_state.use_ai_video = st.checkbox(
+        "Try Free AI Video (Local Wan2GP -> Google Veo 2.0 -> HF Wan 2.1 / LTX-Video -> ZeroGPU) before 30fps 2.5D Parallax",
+        value=st.session_state.use_ai_video,
+    )
     an1, an2 = st.columns(2)
     with an1:
-        if st.button("🎬 Animate ALL Scenes (AI Video + 2.5D Motion + Atmosphere)", type="primary"):
+        if st.button("🎬 Animate ALL Scenes", type="primary"):
             if len(st.session_state.images) < num_sc or any(not os.path.exists(p) for p in st.session_state.images[:num_sc]):
                 st.error("Generate all scene images in '✨ Generate AI Image' first!")
             else:
@@ -292,7 +313,7 @@ with tab_anim:
                     mp4_p, eng, _ = animate_scene_clip(
                         img_path=st.session_state.images[i],
                         out_mp4_path=out_v,
-                        prompt_text=s_item.get("visual", ""),
+                        prompt_text=f"{s_item.get('visual', '')}. Emotion: {s_item.get('emotion', '')}. Place: {s_item.get('place', '')}",
                         target_w=w,
                         target_h=h,
                         duration=float(s_item.get("duration", 4.0)),
@@ -301,6 +322,7 @@ with tab_anim:
                         use_ai_video=st.session_state.use_ai_video,
                         gemini_keys=g_pool,
                         hf_tokens=h_pool,
+                        local_wan2gp_url=st.session_state.local_wan2gp_url,
                         scene_idx=i,
                         bg_fit_mode=st.session_state.bg_fit_mode,
                     )
@@ -310,7 +332,7 @@ with tab_anim:
                 log.success(f"Animated {len(new_vids)} clips! Click '🎬 Export Final Movie MP4' above.")
                 st.rerun()
     with an2:
-        if st.button(f"🗣️ Apply AI Lip-Sync to Scene {cur_idx + 1} (SadTalker)"):
+        if st.button(f"🗣️ AI Lip-Sync (Scene {cur_idx + 1})"):
             face_p = st.session_state.images[cur_idx] if cur_idx < len(st.session_state.images) else ""
             aud_p = st.session_state.audio_files[cur_idx] if cur_idx < len(st.session_state.audio_files) else ""
             if not face_p or not aud_p:
@@ -329,39 +351,49 @@ with tab_anim:
                         st.error(f"Lip-Sync Space busy/unavailable: {'; '.join(errs[:2])}")
 
 with tab_vo:
-    st.caption("Uses free Microsoft Edge Neural TTS (Hindi, Urdu, English, Kannada) and auto-syncs scene duration to voiceover + 0.3s.")
+    st.caption("Free Microsoft Edge Neural TTS (Hindi, Urdu, English, Kannada) — auto-syncs scene duration to voiceover + 0.3s.")
     v_keys = list(TTS_VOICES.keys())
-    default_vo = st.selectbox("Default Narrator Voice (used if speaker has no assigned voice)", v_keys, index=0)
-    if st.button("🎙️ Generate All Scene Voiceovers & Auto-Sync Durations", type="primary"):
+    v_short = {k: k.replace("English ", "EN ").replace("Kannada ", "KN ").replace("Hindi ", "HI ").replace("Urdu ", "UR ") for k in v_keys}
+    if "p2_def_vo" not in st.session_state:
+        st.session_state.p2_def_vo = v_keys[0]
+    new_vo = button_selector("Default Narrator Voice", v_keys, st.session_state.p2_def_vo, "p2_vo_btn", cols=3, short_labels=v_short)
+    if new_vo != st.session_state.p2_def_vo:
+        st.session_state.p2_def_vo = new_vo
+        st.rerun()
+
+    if st.button("🎙️ Generate All Voiceovers & Sync Durations", type="primary"):
         os.makedirs("generated_audio", exist_ok=True)
-        cast_map = {c["name"]: c.get("voice", default_vo) for c in st.session_state.cast}
+        cast_map = {c["name"]: c.get("voice", st.session_state.p2_def_vo) for c in st.session_state.cast}
         prog = st.progress(0.0)
         log = st.empty()
         auds = []
         for i, s_item in enumerate(scenes):
             log.info(f"Scene {i + 1}/{num_sc}: Synthesizing voiceover...")
-            v_lbl = cast_map.get(s_item.get("speaker", ""), default_vo)
+            v_lbl = cast_map.get(s_item.get("speaker", ""), st.session_state.p2_def_vo)
             mp3_p = os.path.join("generated_audio", f"vo_{i}_{int(time.time())}.mp3")
             _, dur = generate_scene_voiceover(s_item.get("narration", ""), v_lbl, mp3_p)
             s_item["duration"] = round(max(2.5, dur + 0.3), 1)
             auds.append(mp3_p)
             prog.progress((i + 1) / num_sc)
         st.session_state.audio_files = auds
-        log.success("Voiceovers generated & scene durations synced!")
+        log.success("Voiceovers generated & durations synced!")
         st.rerun()
 
     if cur_idx < len(st.session_state.audio_files) and os.path.exists(st.session_state.audio_files[cur_idx]):
         st.audio(st.session_state.audio_files[cur_idx])
 
 with tab_cap:
-    cp1, cp2, cp3 = st.columns(3)
-    with cp1:
-        st.session_state.caption_mode = st.selectbox("Caption Style", ["Word-by-Word", "Phrase", "Off"], index=["Word-by-Word", "Phrase", "Off"].index(st.session_state.caption_mode))
-    with cp2:
-        st.session_state.caption_pos = st.selectbox("Position", ["Bottom", "Center", "Top"], index=["Bottom", "Center", "Top"].index(st.session_state.caption_pos))
-    with cp3:
-        st.session_state.caption_scale = st.slider("Caption Size", 0.6, 1.4, st.session_state.caption_scale, 0.05)
+    new_cm = button_selector("Caption Style", ["Word-by-Word", "Phrase", "Off"], st.session_state.caption_mode, "p2_cm", cols=3)
+    if new_cm != st.session_state.caption_mode:
+        st.session_state.caption_mode = new_cm
+        st.rerun()
 
+    new_cp = button_selector("Caption Position", ["Bottom", "Center", "Top"], st.session_state.caption_pos, "p2_cp", cols=3)
+    if new_cp != st.session_state.caption_pos:
+        st.session_state.caption_pos = new_cp
+        st.rerun()
+
+    st.session_state.caption_scale = st.slider("Caption Size", 0.6, 1.4, st.session_state.caption_scale, 0.05)
     st.session_state.hook_enabled = st.checkbox("Enable Top Hook Banner", value=st.session_state.hook_enabled)
     if st.session_state.hook_enabled:
         hk1, hk2 = st.columns([2, 1])
@@ -371,40 +403,50 @@ with tab_cap:
             st.session_state.hook_highlights = st.text_input("Yellow Highlight Words", value=st.session_state.hook_highlights)
 
 with tab_aud:
+    mood_keys = list(BGM_MOODS.keys())
+    new_mood = button_selector("Background Music Mood", mood_keys, st.session_state.bgm_mood, "p2_bgm", cols=3)
+    if new_mood != st.session_state.bgm_mood:
+        st.session_state.bgm_mood = new_mood
+        st.rerun()
+    if st.session_state.bgm_mood != "None":
+        bp = generate_bgm_mood(st.session_state.bgm_mood, duration=8.0)
+        if bp and os.path.exists(bp):
+            st.audio(bp)
+
+    sfx_keys = list(SFX_LIBRARY.keys())
+    new_sfx = button_selector(f"Scene {cur_idx + 1} SFX Cue", sfx_keys, sc.get("sfx", "None"), f"p2_sfx_{cur_idx}", cols=4)
+    if new_sfx != sc.get("sfx"):
+        sc["sfx"] = new_sfx
+        st.rerun()
+    if sc.get("sfx", "None") != "None":
+        sp = generate_sfx_file(sc["sfx"])
+        if sp and os.path.exists(sp):
+            st.audio(sp)
+
     a1, a2 = st.columns(2)
     with a1:
-        mood_keys = list(BGM_MOODS.keys())
-        m_idx = mood_keys.index(st.session_state.bgm_mood) if st.session_state.bgm_mood in mood_keys else 0
-        st.session_state.bgm_mood = st.selectbox("Free Built-in Background Music Mood", mood_keys, index=m_idx)
-        if st.session_state.bgm_mood != "None":
-            bp = generate_bgm_mood(st.session_state.bgm_mood, duration=8.0)
-            if bp and os.path.exists(bp):
-                st.audio(bp)
-        sfx_keys = list(SFX_LIBRARY.keys())
-        sfx_idx = sfx_keys.index(sc.get("sfx", "None")) if sc.get("sfx", "None") in sfx_keys else 0
-        sc["sfx"] = st.selectbox(f"Scene {cur_idx + 1} SFX Cue", sfx_keys, index=sfx_idx)
-        if sc["sfx"] != "None":
-            sp = generate_sfx_file(sc["sfx"])
-            if sp and os.path.exists(sp):
-                st.audio(sp)
-    with a2:
         st.session_state.voice_vol = st.slider("Voiceover Volume", 0.2, 1.5, st.session_state.voice_vol, 0.05)
         st.session_state.bgm_vol = st.slider("BGM Volume", 0.0, 0.6, st.session_state.bgm_vol, 0.02)
-        st.session_state.bgm_duck = st.checkbox("Auto-Lower BGM During Speech (Ducking)", value=st.session_state.bgm_duck)
+    with a2:
+        st.session_state.bgm_duck = st.checkbox("Auto-Lower BGM During Speech", value=st.session_state.bgm_duck)
         st.session_state.sfx_vol = st.slider("SFX Volume", 0.0, 1.0, st.session_state.sfx_vol, 0.05)
 
 with tab_flt:
+    new_flt = button_selector("Color Filter Preset", FILTER_PRESETS, st.session_state.filter_name, "p2_flt", cols=4)
+    if new_flt != st.session_state.filter_name:
+        st.session_state.filter_name = new_flt
+        st.rerun()
     f1, f2 = st.columns(2)
     with f1:
-        flt_idx = FILTER_PRESETS.index(st.session_state.filter_name) if st.session_state.filter_name in FILTER_PRESETS else 0
-        st.session_state.filter_name = st.selectbox("Color Filter Preset", FILTER_PRESETS, index=flt_idx)
         st.session_state.brightness = st.slider("Brightness", 0.6, 1.5, st.session_state.brightness, 0.02)
-    with f2:
         st.session_state.contrast = st.slider("Contrast", 0.6, 1.6, st.session_state.contrast, 0.02)
+    with f2:
         st.session_state.saturation = st.slider("Saturation", 0.5, 1.8, st.session_state.saturation, 0.02)
         st.session_state.sharpness = st.slider("Sharpness", 0.5, 2.0, st.session_state.sharpness, 0.05)
 
 with tab_tr:
-    tr_idx = TRANSITION_PRESETS.index(st.session_state.transition_name) if st.session_state.transition_name in TRANSITION_PRESETS else 0
-    st.session_state.transition_name = st.selectbox("Scene Transition", TRANSITION_PRESETS, index=tr_idx)
+    new_tr = button_selector("Scene Transition", TRANSITION_PRESETS, st.session_state.transition_name, "p2_tr", cols=3)
+    if new_tr != st.session_state.transition_name:
+        st.session_state.transition_name = new_tr
+        st.rerun()
     st.session_state.transition_dur = st.slider("Transition Duration (sec)", 0.2, 0.8, st.session_state.transition_dur, 0.05)

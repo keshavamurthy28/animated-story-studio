@@ -15,7 +15,7 @@ from studio_core import (
     load_project_json,
     save_project_json,
 )
-from studio_ui import init_studio_state, render_sidebar, render_studio_css
+from studio_ui import button_selector, init_studio_state, render_sidebar, render_studio_css
 
 init_studio_state()
 render_studio_css()
@@ -98,16 +98,30 @@ if ups:
 valid_imgs = [p for p in st.session_state.images if os.path.exists(p)]
 if valid_imgs:
     with st.expander("✨ Photo Enhancer & Animate Gallery Photos", expanded=True):
-        sel_i = st.selectbox("Select Photo", range(len(valid_imgs)), format_func=lambda i: f"Photo #{i + 1}")
+        if "gal_sel_i" not in st.session_state:
+            st.session_state.gal_sel_i = 0
+        if "gal_flt" not in st.session_state:
+            st.session_state.gal_flt = FILTER_PRESETS[0]
+        p_labels = [f"Photo #{i + 1}" for i in range(len(valid_imgs))]
+        cur_p_lbl = p_labels[min(st.session_state.gal_sel_i, len(p_labels) - 1)]
+        chosen_p = button_selector("Select Photo", p_labels, cur_p_lbl, "gal_pbtn", cols=4)
+        sel_i = p_labels.index(chosen_p)
+        if sel_i != st.session_state.gal_sel_i:
+            st.session_state.gal_sel_i = sel_i
+            st.rerun()
+
         ec1, ec2 = st.columns([1, 1.4])
         with ec2:
             p_br = st.slider("Brightness", 0.6, 1.5, 1.05, 0.02, key="gal_br")
             p_ct = st.slider("Contrast", 0.6, 1.6, 1.10, 0.02, key="gal_ct")
             p_sat = st.slider("Saturation", 0.5, 1.8, 1.12, 0.02, key="gal_sat")
-            p_flt = st.selectbox("Filter", FILTER_PRESETS, key="gal_flt")
+            new_gflt = button_selector("Filter", FILTER_PRESETS, st.session_state.gal_flt, "gal_flt_btn", cols=4)
+            if new_gflt != st.session_state.gal_flt:
+                st.session_state.gal_flt = new_gflt
+                st.rerun()
         with Image.open(valid_imgs[sel_i]) as im:
             enh = ensure_exact_size(im, w, h, st.session_state.bg_fit_mode)
-            enh = apply_filters_and_grade(enh, p_br, p_ct, p_sat, 1.15, p_flt)
+            enh = apply_filters_and_grade(enh, p_br, p_ct, p_sat, 1.15, st.session_state.gal_flt)
         with ec1:
             st.image(enh, caption="Enhanced Preview")
             buf = BytesIO()

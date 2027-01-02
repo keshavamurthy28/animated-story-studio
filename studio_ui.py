@@ -55,6 +55,8 @@ def init_studio_state():
         "voice_vol": 1.0,
         "sfx_vol": 0.55,
         "use_ai_video": True,
+        "video_mode": "Image to Video",
+        "local_wan2gp_url": saved_keys.get("local_wan2gp_url", ""),
         "gemini_key_1": saved_keys.get("gemini_key_1") or _get_secret("GEMINI_API_KEY"),
         "gemini_key_2": saved_keys.get("gemini_key_2") or _get_secret("GEMINI_API_KEY_2"),
         "hf_token_1": saved_keys.get("hf_token_1") or _get_secret("HF_TOKEN"),
@@ -63,6 +65,24 @@ def init_studio_state():
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
+
+
+def button_selector(label: str, options: list, current_val: str, key_prefix: str, cols: int = 4, short_labels: dict = None) -> str:
+    """Renders compact small pill buttons instead of dropdowns."""
+    if label:
+        st.markdown(f"**{label}**")
+    selected = current_val if current_val in options else options[0]
+    for row_start in range(0, len(options), cols):
+        row_opts = options[row_start : row_start + cols]
+        col_objs = st.columns(len(row_opts))
+        for idx_c, opt in enumerate(row_opts):
+            disp = short_labels.get(opt, opt) if short_labels else opt
+            is_active = opt == selected
+            btn_type = "primary" if is_active else "secondary"
+            prefix = "✓ " if is_active else ""
+            if col_objs[idx_c].button(f"{prefix}{disp}", key=f"{key_prefix}_b_{row_start + idx_c}", type=btn_type):
+                return opt
+    return selected
 
 
 def get_api_pools() -> tuple:
@@ -123,22 +143,26 @@ def render_sidebar() -> tuple:
         with st.expander("⚙️ Settings / Free APIs", expanded=False):
             g_dot = "🟢" if g_pool else "🔴"
             h_dot = "🟢" if h_pool else "🔴"
+            w_dot = "🟢" if st.session_state.local_wan2gp_url.strip() else "⚪"
             st.markdown(
                 f"- {g_dot} **Gemini / Nano Banana** ({len(g_pool)} key{'s' if len(g_pool) != 1 else ''})\n"
                 f"- 🟢 **Pollinations (No-Key)**\n"
                 f"- {h_dot} **Hugging Face** ({len(h_pool)} token{'s' if len(h_pool) != 1 else ''})\n"
+                f"- {w_dot} **Local Wan2GP / Pinokio** (`localhost:7860`)\n"
                 f"- 🟢 **Edge-TTS Voices**"
             )
             st.session_state.gemini_key_1 = st.text_input("Gemini Key #1 (Free)", value=st.session_state.gemini_key_1, type="password")
             st.session_state.gemini_key_2 = st.text_input("Gemini Key #2 (Rotation)", value=st.session_state.gemini_key_2, type="password")
             st.session_state.hf_token_1 = st.text_input("Hugging Face Token #1", value=st.session_state.hf_token_1, type="password")
             st.session_state.hf_token_2 = st.text_input("Hugging Face Token #2", value=st.session_state.hf_token_2, type="password")
+            st.session_state.local_wan2gp_url = st.text_input("Local Wan2GP URL (Optional, e.g. http://localhost:7860)", value=st.session_state.local_wan2gp_url)
             if st.button("💾 Save Keys Locally"):
                 save_studio_keys({
                     "gemini_key_1": st.session_state.gemini_key_1,
                     "gemini_key_2": st.session_state.gemini_key_2,
                     "hf_token_1": st.session_state.hf_token_1,
                     "hf_token_2": st.session_state.hf_token_2,
+                    "local_wan2gp_url": st.session_state.local_wan2gp_url,
                 })
                 st.success("Saved!")
 

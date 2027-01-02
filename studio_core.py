@@ -296,6 +296,23 @@ CAMERA_MOTIONS = [
     "Whip Zoom",
 ]
 
+EMOTION_CHOICES = [
+    "Dramatic",
+    "Happy / Smiling",
+    "Furious / Intense",
+    "Sad / Crying",
+    "Shocked / Fearful",
+    "Romantic / Soft",
+    "Calm / Mysterious",
+]
+
+VIDEO_MODES = [
+    "Image to Video",
+    "Character to Video",
+    "Text to Video",
+    "Frames to Video",
+]
+
 ATMOSPHERE_OVERLAYS = [
     "None",
     "Falling Rain",
@@ -889,7 +906,14 @@ Return ONLY valid JSON (no markdown fences) with two keys:
 # ==============================================================================
 # MULTI-ENGINE AI IMAGE KEYFRAME GENERATOR (WITH CHARACTER LOCK)
 # ==============================================================================
-def build_locked_image_prompt(scene_visual: str, art_style_name: str, cast_list: list, speaker_name: str) -> tuple:
+def build_locked_image_prompt(
+    scene_visual: str,
+    art_style_name: str,
+    cast_list: list,
+    speaker_name: str,
+    emotion: str = "",
+    place: str = "",
+) -> tuple:
     style_suffix = ART_STYLES.get(art_style_name, list(ART_STYLES.values())[0])
     char_obj = next((c for c in cast_list if c["name"] == speaker_name), cast_list[0] if cast_list else None)
     if char_obj:
@@ -900,7 +924,9 @@ def build_locked_image_prompt(scene_visual: str, art_style_name: str, cast_list:
         char_lock = ""
         seed = 101
         ref_photo = ""
-    full_prompt = f"{style_suffix}. {char_lock} Scene: {scene_visual}".strip()
+    emo_part = f"Expression & Emotion: {emotion}." if emotion else ""
+    place_part = f"Location & Setting: {place}." if place else ""
+    full_prompt = f"{style_suffix}. {char_lock} {emo_part} {place_part} Scene: {scene_visual}".strip()
     return full_prompt, seed, ref_photo
 
 
@@ -1020,11 +1046,31 @@ def animate_scene_clip(
     use_ai_video: bool = True,
     gemini_keys: list = None,
     hf_tokens: list = None,
+    local_wan2gp_url: str = "",
     scene_idx: int = 0,
     bg_fit_mode: str = "Crop Fill",
 ) -> tuple:
-    """Tries Google Veo 2.0 -> HF Wan 2.1 / LTX-Video, then falls back to 2.5D Cinema Motion + Atmosphere."""
+    """Tries Local Wan2GP (localhost:7860) -> Google Veo 2.0 -> HF Wan 2.1 / LTX-Video -> ZeroGPU -> 30fps 2.5D Parallax."""
     errors = []
+    if use_ai_video and local_wan2gp_url and local_wan2gp_url.strip():
+        try:
+            from gradio_client import Client, handle_file
+
+            c = Client(local_wan2gp_url.strip())
+            if img_path and os.path.exists(img_path):
+                res = c.predict(prompt=prompt_text[:500], image=handle_file(img_path))
+            else:
+                res = c.predict(prompt=prompt_text[:500])
+            cand = res[0] if isinstance(res, (list, tuple)) else res
+            if isinstance(cand, dict):
+                cand = cand.get("video") or cand.get("path")
+            if cand and os.path.exists(str(cand)):
+                with open(str(cand), "rb") as sf, open(out_mp4_path, "wb") as df:
+                    df.write(sf.read())
+                if os.path.getsize(out_mp4_path) > 5000:
+                    return out_mp4_path, "Local Wan2GP (Unlimited Free)", errors
+        except Exception as exc:
+            errors.append(f"Local Wan2GP: {exc}")
     if use_ai_video:
         for idx, gk in enumerate(gemini_keys or []):
             if not gk.strip():
@@ -1750,3 +1796,37 @@ def generate_story_suggestions(gemini_keys: list, title: str, genre: str, mode: 
         {"type": "Character Conflict", "idea": "Force the main character to choose between loyalty and survival."},
         {"type": "Cinematic Beat", "idea": "Cut to a quiet close-up right before the biggest reveal."},
     ]
+
+
+# ==============================================================================
+# AUTO-ANALYZE IMAGE / EXTRACTED VIDEO FRAME INTO CHARACTER & PLACE
+# ==============================================================================
+def analyze_frame_to_character_and_place(frame_path: str, gemini_keys: list) -> dict:
+    """Uses Gemini Vision to extract Character Face/Outfit, Emotion, and Background Place from any image/video frame."""
+    if not frame_path or not os.path.exists(frame_path):
+        return {}
+    for gk in (gemini_keys or []):
+        if not gk.strip():
+            continue
+        try:
+            client = genai.Client(api_key=gk.strip())
+            with Image.open(frame_path) as im:
+                rgb_im = im.convert("RGB")
+            prompt = (
+                "Analyze this movie/animation frame. Return ONLY valid JSON (no markdown) with keys:\n"
+                "- \"character_name\": short name or role\n"
+                "- \"face\": detailed face, hair, age description\n"
+                "- \"outfit\": detailed clothing description\n"
+                "- \"emotion\": character emotion/expression\n"
+                "- \"place\": detailed background location, weather, and lighting\n"
+            )
+            resp = client.models.generate_content(model="gemini-2.5-flash", contents=[rgb_im, prompt])
+            raw = (resp.text or "").strip()
+            if raw.startswith("```"):
+                raw = "\n".join(ln for ln in raw.splitlines() if not ln.strip().startswith("```")).strip()
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            continue
+    return {}
